@@ -51,6 +51,17 @@ export class User {
   @Column({ nullable: true, type: 'int' })
   totp_last_step: number | null;
 
+  // sha256 of the unused single-use codes that replace a lost authenticator.
+  @Column({ nullable: true, type: 'jsonb' })
+  totp_recovery_codes: string[] | null;
+
+  // Code attempts in the current window (per account, whatever the IP).
+  @Column({ type: 'int', default: 0 })
+  totp_attempts: number;
+
+  @Column({ nullable: true, type: 'timestamptz' })
+  totp_attempts_since: Date | null;
+
   // 'admin' is granted at runtime from ADMIN_EMAILS (see UserService.getMe) or
   // set directly in the DB.
   @Column({ type: 'varchar', default: 'user' })
@@ -102,6 +113,10 @@ export class User {
   @Column({ nullable: true, type: 'text' })
   shelter_donation_url: string | null;
 
+  // For the daily posting limit (moderation.ts); outlives the post itself.
+  @Column({ nullable: true, type: 'timestamptz' })
+  last_adoption_post_at: Date | null;
+
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;
 
@@ -130,6 +145,10 @@ export class User {
       token_version,
       totp_secret,
       totp_last_step,
+      totp_recovery_codes,
+      totp_attempts,
+      totp_attempts_since,
+      last_adoption_post_at,
       ...rest
     } = this;
     /* eslint-enable @typescript-eslint/no-unused-vars */

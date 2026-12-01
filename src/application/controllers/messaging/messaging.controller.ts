@@ -55,9 +55,10 @@ export class MessagingController {
   messages(
     @Param('id') id: string,
     @Query('after') after: string | undefined,
+    @Query('before') before: string | undefined,
     @Cookies('token') token: string,
   ) {
-    return this.messagingService.messages(token, id, after);
+    return this.messagingService.messages(token, id, after, before);
   }
 
   @Post('/:id/messages')

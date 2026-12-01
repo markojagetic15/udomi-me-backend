@@ -106,13 +106,33 @@ export class MessagingRepository {
     );
   }
 
-  // Newest `take` messages, oldest-first. With `afterId` (polling), only
-  // messages newer than that one — compared in SQL at full microsecond
-  // precision; a JS Date round-trip (milliseconds) would re-return it.
+  // Writes only the given columns: saving a whole loaded conversation could put
+  // back values another request has changed since.
+  updateConversation(
+    id: string,
+    changes: Partial<
+      Pick<
+        Conversation,
+        | 'last_message_at'
+        | 'last_message_preview'
+        | 'owner_last_read_at'
+        | 'participant_last_read_at'
+      >
+    >,
+  ) {
+    return dbCall('updating conversation', () =>
+      this.conversations.update({ id }, changes),
+    );
+  }
+
+  // Newest `take` messages, oldest-first. With `afterId` (polling) only
+  // messages newer than that one, with `beforeId` (history) only older ones —
+  // compared in SQL at full microsecond precision; a JS Date round-trip (milliseconds) would re-return it.
   async findMessages(
     conversationId: string,
     take: number,
     afterId?: string,
+    beforeId?: string,
   ): Promise<Message[]> {
     const qb = this.messages
       .createQueryBuilder('m')
@@ -122,6 +142,12 @@ export class MessagingRepository {
       qb.andWhere(
         'm.created_at > (SELECT x.created_at FROM messages x WHERE x.id = :afterId AND x."conversationId" = :conversationId)',
         { afterId },
+      );
+    }
+    if (beforeId) {
+      qb.andWhere(
+        'm.created_at < (SELECT y.created_at FROM messages y WHERE y.id = :beforeId AND y."conversationId" = :conversationId)',
+        { beforeId },
       );
     }
     const rows = await dbCall('finding messages', () =>

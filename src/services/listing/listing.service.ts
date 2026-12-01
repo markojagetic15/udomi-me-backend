@@ -26,6 +26,7 @@ import {
   looksLikeSale,
 } from '@domain/listing/moderation';
 import { Pagination } from '@shared/pagination.helper';
+import { queryString } from '@shared/query-string';
 import { ListingRepository } from '@infrastructure/listing.repository';
 import { UserRepository } from '@infrastructure/user.repository';
 
@@ -50,9 +51,18 @@ export class ListingService {
     private readonly messagingRepository: MessagingRepository,
   ) {}
 
+  // Approved, not hidden by an admin, owner not banned.
+  private isPublic(listing: Listing) {
+    return (
+      !listing.is_hidden &&
+      listing.review_status === 'approved' &&
+      !listing.user?.is_banned
+    );
+  }
+
   private validateByType(type: string, body: Partial<CreateListingDto>) {
     if (isPetProfile(type as Listing['listing_type'])) {
-      if (body.date_of_birth === undefined)
+      if (!body.date_of_birth)
         throw new BadRequestException(
           'date_of_birth is required for adoption listings',
         );
@@ -86,7 +96,10 @@ export class ListingService {
       user.id,
       since,
     );
-    if (today >= DAILY_ADOPTION_LIMIT)
+    // The timestamp on the user also covers posts deleted since.
+    const postedSince =
+      !!user.last_adoption_post_at && user.last_adoption_post_at > since;
+    if (today >= DAILY_ADOPTION_LIMIT || postedSince)
       throw new BadRequestException('DAILY_LISTING_LIMIT');
   }
 
@@ -168,6 +181,11 @@ export class ListingService {
     listing.rejection_reason = null;
 
     await this.listingRepository.save(listing);
+    if (type === 'adoption' && !isTrustedPoster(user))
+      await this.userRepository.save({
+        id: user.id,
+        last_adoption_post_at: new Date(),
+      });
 
     // Fire-and-forget: alerts shouldn't slow down or fail the publish.
     // Pending posts alert saved searches once an admin approves them.
@@ -199,6 +217,8 @@ export class ListingService {
       ...listing,
       ...body,
     } as Partial<CreateListingDto>);
+    if (listing.listing_type !== 'adoption' && body.adoption_fee !== undefined)
+      body.adoption_fee = null;
     if (body.adoption_fee !== listing.adoption_fee)
       this.checkFee(user, body.adoption_fee);
 
@@ -210,6 +230,9 @@ export class ListingService {
       const description =
         body.description !== undefined ? body.description : listing.description;
       if (listing.review_status === 'rejected') {
+        // Rejected posts don't count towards the limit; resubmitting does.
+        if (listing.is_active !== false && !listing.is_adopted)
+          await this.checkActiveLimit(user);
         review = {
           review_status: 'pending',
           review_reason: looksLikeSale(title, description)
@@ -232,6 +255,17 @@ export class ListingService {
         )
       : [];
 
+    // Photos aren't re-reviewed (that would take a live post offline), but
+    // admins hear about new ones on a private user's approved adoption post.
+    const newPhotos =
+      listing.listing_type === 'adoption' &&
+      !isTrustedPoster(user) &&
+      listing.review_status === 'approved' &&
+      !review.review_status &&
+      !!body.images?.some(
+        (n) => !(listing.images ?? []).some((old) => old.url === n.url),
+      );
+
     const { event_date, ...rest } = body;
     await this.listingRepository.update(listing.id, {
       ...rest,
@@ -243,6 +277,14 @@ export class ListingService {
     await deleteUploadedFiles(removedImages.map((i) => i.url));
     if (review.review_status === 'pending')
       this.notifyAdminsPending({ ...listing, ...body } as Listing, user);
+    if (newPhotos)
+      this.notificationService
+        .notifyAdminsPhotosChanged({
+          listing_id: listing.id,
+          listing_title: body.title ?? listing.title,
+          from_name: displayName(user),
+        })
+        .catch((e) => console.error('Photo change alert failed:', e));
 
     const updated = await this.listingRepository.findById(id, ['user']);
     return { listing: withPublicOwner(updated!) };
@@ -370,7 +412,7 @@ export class ListingService {
       me.id,
       take,
       skip,
-      query.search,
+      queryString(query.search),
     );
     return {
       listings,
@@ -437,10 +479,17 @@ export class ListingService {
 
   async favoriteListing(id: string, token: string) {
     const user = await this.userService.getMe(token, ['favorite_listings']);
-    const listing = await this.listingRepository.findById(id);
+    const listing = await this.listingRepository.findById(id, ['user']);
     if (!listing) throw new NotFoundException('Listing not found');
 
     const isFavorited = user.favorite_listings.some((l) => l.id === listing.id);
+    // Removing is always allowed; adding only what the caller can see.
+    const canSee =
+      this.isPublic(listing) ||
+      listing.user?.id === user.id ||
+      user.role === 'admin';
+    if (!isFavorited && !canSee)
+      throw new NotFoundException('Listing not found');
     user.favorite_listings = isFavorited
       ? user.favorite_listings.filter((l) => l.id !== listing.id)
       : [...user.favorite_listings, listing];
@@ -465,6 +514,13 @@ export class ListingService {
     const isInterested = user.interested_listings.some(
       (l) => l.id === listing.id,
     );
+    if (
+      !isInterested &&
+      (!this.isPublic(listing) ||
+        listing.is_active === false ||
+        listing.is_adopted)
+    )
+      throw new NotFoundException('Listing not found');
     if (isInterested) {
       user.interested_listings = user.interested_listings.filter(
         (l) => l.id !== listing.id,
@@ -485,12 +541,18 @@ export class ListingService {
     });
 
     if (!isInterested) {
-      await this.notificationService.notify(listing.user, 'interest', {
-        listing_id: listing.id,
-        listing_title: listing.title,
-        from_name: displayName(user),
-        count: listing.number_of_interested_users,
-      });
+      await this.notificationService.notify(
+        listing.user,
+        'interest',
+        {
+          listing_id: listing.id,
+          listing_title: listing.title,
+          from_name: displayName(user),
+          count: listing.number_of_interested_users,
+        },
+        true,
+        `interest:${listing.id}:${user.id}`,
+      );
     }
 
     return {

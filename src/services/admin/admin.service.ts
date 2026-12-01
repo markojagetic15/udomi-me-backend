@@ -10,6 +10,7 @@ import { ReportRepository } from '@infrastructure/report.repository';
 import { UserRepository } from '@infrastructure/user.repository';
 import { AdminActionRepository } from '@infrastructure/admin-action.repository';
 import { Pagination } from '@shared/pagination.helper';
+import { queryString } from '@shared/query-string';
 import { User } from '@domain/user/User.entity';
 import { Listing } from '@domain/listing/Listing.entity';
 import { publicUser } from '@domain/user/public-user';
@@ -156,6 +157,7 @@ export class AdminService {
       reports: reports.map((r) => ({
         ...r,
         reporter: adminUser(r.reporter),
+        reported_user: adminUser(r.reported_user),
         listing: r.listing && adminListing(r.listing),
       })),
       meta: meta(total, page, take),
@@ -181,8 +183,20 @@ export class AdminService {
         'dismiss_report',
         'report',
         report.id,
-        report.listing?.title ?? null,
+        report.listing?.title ?? report.listing_title,
       );
+      return { ok: true };
+    }
+
+    // The listing is gone: the account can still be acted on.
+    if (!report.listing) {
+      if (action !== 'ban_user' || !report.reported_user)
+        throw new BadRequestException('LISTING_DELETED');
+      await this.setUserBanned(token, report.reported_user.id, true);
+      report.status = 'resolved';
+      report.action = action;
+      report.resolved_at = new Date();
+      await this.reportRepository.save(report);
       return { ok: true };
     }
 
@@ -209,9 +223,9 @@ export class AdminService {
     await this.userService.requireAdmin(token);
     const { take, page, skip } = pageOf(pagination);
     const [rows, total] = await this.listingRepository.adminSearch(
-      query.search ?? '',
-      query.status ?? 'all',
-      query.type ?? 'all',
+      queryString(query.search) ?? '',
+      queryString(query.status) ?? 'all',
+      queryString(query.type) ?? 'all',
       take,
       skip,
     );
@@ -311,6 +325,12 @@ export class AdminService {
     const admin = await this.userService.requireAdmin(token);
     const listing = await this.listingRepository.findById(listingId, ['user']);
     if (!listing) throw new NotFoundException('Listing not found');
+    // Deleting it upholds whatever was reported about it.
+    await this.reportRepository.closeOpenForListing(
+      listing.id,
+      'resolved',
+      'delete_listing',
+    );
     await this.listingRepository.remove(listing);
     await deleteUploadedFiles((listing.images ?? []).map((i) => i.url));
     await this.log(
@@ -338,8 +358,8 @@ export class AdminService {
     await this.userService.requireAdmin(token);
     const { take, page, skip } = pageOf(pagination);
     const [rows, total] = await this.userRepository.adminSearch(
-      query.search ?? '',
-      query.filter ?? 'all',
+      queryString(query.search) ?? '',
+      queryString(query.filter) ?? 'all',
       take,
       skip,
     );

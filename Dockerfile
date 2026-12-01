@@ -1,5 +1,5 @@
 # --- Faza 1: Build (potrebni devDependencies poput @nestjs/cli za `nest build`) ---
-FROM node:18-alpine AS build
+FROM node:22-alpine AS build
 
 WORKDIR /app
 
@@ -11,7 +11,7 @@ COPY . .
 RUN npm run build
 
 # --- Faza 2: Produkcijski image (samo runtime ovisnosti + dist/) ---
-FROM node:18-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 

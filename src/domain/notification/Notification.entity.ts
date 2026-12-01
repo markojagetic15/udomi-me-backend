@@ -20,6 +20,7 @@ export type NotificationType =
   | 'shelter_rejected'
   | 'shelter_application'
   | 'listing_pending'
+  | 'listing_photos_changed'
   | 'listing_approved'
   | 'listing_rejected'
   | 'adoption_followup'

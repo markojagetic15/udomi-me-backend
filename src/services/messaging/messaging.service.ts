@@ -162,19 +162,23 @@ export class MessagingService {
     };
   }
 
-  // Returns the latest messages (or only those after message id `after`, for polling)
-  // and marks the conversation read for the caller.
-  async messages(token: string, id: string, after?: string) {
+  // Returns the latest messages (or those after message id `after`, for
+  // polling, or the page before message id `before`, for history) and marks the conversation read for the caller.
+  async messages(token: string, id: string, after?: string, before?: string) {
     const me = await this.userService.getMe(token, []);
     const c = await this.participantConversation(id, me);
     if (after && !/^[0-9a-f-]{36}$/.test(after)) {
       throw new BadRequestException('Invalid after');
+    }
+    if (before && !/^[0-9a-f-]{36}$/.test(before)) {
+      throw new BadRequestException('Invalid before');
     }
 
     const messages = await this.messagingRepository.findMessages(
       c.id,
       100,
       after,
+      before,
     );
 
     const reactions = await this.messagingRepository.findReactions(
@@ -186,9 +190,10 @@ export class MessagingService {
       ? c.participant_last_read_at
       : c.owner_last_read_at;
     const now = new Date();
-    if (isOwner) c.owner_last_read_at = now;
-    else c.participant_last_read_at = now;
-    await this.messagingRepository.saveConversation(c);
+    await this.messagingRepository.updateConversation(
+      c.id,
+      isOwner ? { owner_last_read_at: now } : { participant_last_read_at: now },
+    );
     await this.notificationService.markConversationRead(me.id, c.id);
 
     return messages.map((m) =>
@@ -307,6 +312,8 @@ export class MessagingService {
       throw new BadRequestException('You cannot message yourself');
     }
     await this.checkNotBlocked(me, listing.user);
+    // Before any thread is created, or a blank message would leave it empty.
+    if (!body.trim()) throw new BadRequestException('Message is empty');
 
     let c = await this.messagingRepository.findByListingAndParticipant(
       listing.id,
@@ -405,11 +412,13 @@ export class MessagingService {
     m.image_url = imageUrl ?? null;
     const saved = await this.messagingRepository.saveMessage(m);
 
-    c.last_message_at = saved.created_at;
-    c.last_message_preview = preview(body, imageUrl);
-    if (isOwner) c.owner_last_read_at = saved.created_at;
-    else c.participant_last_read_at = saved.created_at;
-    await this.messagingRepository.saveConversation(c);
+    await this.messagingRepository.updateConversation(c.id, {
+      last_message_at: saved.created_at,
+      last_message_preview: preview(body, imageUrl),
+      ...(isOwner
+        ? { owner_last_read_at: saved.created_at }
+        : { participant_last_read_at: saved.created_at }),
+    });
 
     return saved;
   }

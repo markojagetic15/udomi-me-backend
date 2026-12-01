@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { EmptyToUndefined } from '@shared/empty-to-undefined';
+import { EmptyToNull, EmptyToUndefined } from '@shared/empty-to-undefined';
 import {
   ArrayMaxSize,
   ArrayMinSize,
@@ -16,6 +16,7 @@ import {
   Matches,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Category } from '@domain/listing/Category.enum';
@@ -23,19 +24,19 @@ import { ListingImageDto } from './create-listing.dto';
 
 // Same rules as CreateListingDto, all optional; listing_type is fixed at creation.
 export class UpdateListingDto {
-  @IsOptional()
+  @ValidateIf((_, v) => v !== undefined)
   @EmptyToUndefined()
   @IsString()
   @Length(3, 60)
   title?: string;
 
-  @IsOptional()
+  @ValidateIf((_, v) => v !== undefined)
   @EmptyToUndefined()
   @IsString()
   @Length(5, 2000)
   description?: string;
 
-  @IsOptional()
+  @ValidateIf((_, v) => v !== undefined)
   @EmptyToUndefined()
   @IsArray()
   @ArrayMinSize(1)
@@ -44,36 +45,36 @@ export class UpdateListingDto {
   @Type(() => ListingImageDto)
   images?: ListingImageDto[];
 
-  @IsOptional()
+  @ValidateIf((_, v) => v !== undefined)
   @EmptyToUndefined()
   @IsEnum(Category)
   category?: Category;
 
   // 'unknown' is allowed for found animals.
-  @IsOptional()
+  @ValidateIf((_, v) => v !== undefined)
   @EmptyToUndefined()
   @IsIn(['male', 'female', 'unknown'])
   gender?: 'male' | 'female' | 'unknown';
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsDateString()
   date_of_birth?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsDateString()
   event_date?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsNumber()
   @Min(0)
   @Max(200)
   size?: number;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Length(0, 60)
   breed?: string;
@@ -87,26 +88,26 @@ export class UpdateListingDto {
   @IsOptional() @IsBoolean() is_urgent?: boolean;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Length(0, 1000)
   medical_notes?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsNumber()
   @Min(0)
   @Max(10000)
   adoption_fee?: number | null;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Length(0, 200)
   address?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Length(0, 80)
   city?: string;
@@ -115,19 +116,19 @@ export class UpdateListingDto {
   @IsOptional() @IsNumber() @Min(-180) @Max(180) lng?: number;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Length(0, 8)
   area_code?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsString()
   @Matches(/^[0-9 ()+\-/]{0,30}$/)
   phone_number?: string;
 
   @IsOptional()
-  @EmptyToUndefined()
+  @EmptyToNull()
   @IsEmail()
   email?: string;
 }

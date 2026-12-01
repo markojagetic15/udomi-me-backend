@@ -1,6 +1,6 @@
 import * as jwt from 'jsonwebtoken';
 import * as bcrypt from 'bcrypt';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 
 export class encrypt {
   // Async: the sync variants block the event loop for the whole hash
@@ -18,7 +18,9 @@ export class encrypt {
   static generateToken(payload: { id: string; v: number }) {
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new Error('JWT_SECRET environment variable is not set');
-    return jwt.sign(payload, secret, { expiresIn: '1d' });
+    // Same lifetime as the cookie. The random id keeps two logins in the same
+    // second from producing one token, which logout would then end for both.
+    return jwt.sign(payload, secret, { expiresIn: '7d', jwtid: randomUUID() });
   }
 
   // Proves the password (or Google) step of a login with 2FA on. Signed with a

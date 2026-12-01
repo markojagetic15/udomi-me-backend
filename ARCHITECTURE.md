@@ -114,6 +114,7 @@ providers: [UserService, AuthService, ListingService, UserRepository, ListingRep
 
 - `encrypt.generateToken({ id })` signs a JWT with `JWT_SECRET`, 1-day expiry (`src/shared/encrypt.ts`).
 - `AuthService.setAuthCookie()` sets it as cookie `token`: `httpOnly: true`, `secure` only in production, `sameSite: 'strict'` in production / `'lax'` in dev, `maxAge: 7 days`. **Fixed 2026-10-27**: the JWT itself expires after 1 day but the cookie lives 7 days — read paths now call `encrypt.verifyToken()` (`jwt.verify`), so an expired-signature JWT is correctly rejected with 401 once the 1-day expiry passes, even though the cookie is still sent for up to 7 days. (Previously every read path used `jwt.decode()`, which never checked the signature or expiry at all.)
+- **Since 2026-12-01** the JWT lasts 7 days like the cookie, logout revokes it (`revoked_tokens`), and the cookie is SameSite=Lax. See CLAUDE.md, "Auth and messaging fixes".
 - Every protected endpoint takes the cookie value as a plain `token: string` controller param via `@Cookies('token')` and passes it down to a service method, which calls `UserService.getMe(token)` → `encrypt.verifyToken(token)` → look up `User` by the decoded `id`. There is no middleware/guard layer — this repeats in every service method that needs the current user.
 
 ### Register (`POST /signup`)

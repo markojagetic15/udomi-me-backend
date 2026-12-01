@@ -48,10 +48,67 @@ export class UserRepository {
       this.userRepository.find({
         where: [
           { role: 'admin' },
-          ...adminEmails.map((e) => ({ email: emailEquals(e) })),
+          ...adminEmails.map((e) => ({
+            email: emailEquals(e),
+            is_verified: true,
+          })),
         ],
       }),
     );
+  }
+
+  // Counts a 2FA code attempt and returns the total in the current window. One
+  // statement, so parallel requests can't slip past the limit.
+  async countTotpAttempt(id: string, windowMinutes: number): Promise<number> {
+    const expired = `(totp_attempts_since IS NULL OR totp_attempts_since < now() - make_interval(mins => :windowMinutes))`;
+    const result = await dbCall('counting 2FA attempt', () =>
+      this.userRepository
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          totp_attempts: () =>
+            `CASE WHEN ${expired} THEN 1 ELSE totp_attempts + 1 END`,
+          totp_attempts_since: () =>
+            `CASE WHEN ${expired} THEN now() ELSE totp_attempts_since END`,
+        })
+        .where('id = :id', { id })
+        .setParameter('windowMinutes', windowMinutes)
+        .returning('totp_attempts')
+        .execute(),
+    );
+    return Number(result.raw[0]?.totp_attempts ?? 0);
+  }
+
+  // False when this or a later time step was already used (a replayed code).
+  async claimTotpStep(id: string, step: number): Promise<boolean> {
+    const result = await dbCall('saving 2FA step', () =>
+      this.userRepository
+        .createQueryBuilder()
+        .update(User)
+        .set({ totp_last_step: step })
+        .where('id = :id', { id })
+        .andWhere('(totp_last_step IS NULL OR totp_last_step < :step)', {
+          step,
+        })
+        .execute(),
+    );
+    return result.affected === 1;
+  }
+
+  // Uses up a recovery code; false if it isn't one of the unused ones.
+  async claimRecoveryCode(id: string, hash: string): Promise<boolean> {
+    const result = await dbCall('using recovery code', () =>
+      this.userRepository
+        .createQueryBuilder()
+        .update(User)
+        .set({
+          totp_recovery_codes: () => 'totp_recovery_codes - :hash::text',
+        })
+        .where('id = :id', { id })
+        .andWhere('jsonb_exists(totp_recovery_codes, :hash)', { hash })
+        .execute(),
+    );
+    return result.affected === 1;
   }
 
   findPendingShelters(): Promise<User[]> {
@@ -102,7 +159,7 @@ export class UserRepository {
       );
     }
     const openReports = (alias: string) =>
-      `(SELECT COUNT(*) FROM reports r INNER JOIN listings rl ON rl.id = r."listingId" WHERE rl."userId" = ${alias}.id AND r.status = 'open')`;
+      `(SELECT COUNT(*) FROM reports r WHERE r."reportedUserId" = ${alias}.id AND r.status = 'open')`;
     if (filter === 'banned') qb.andWhere('u.is_banned = true');
     if (filter === 'unverified') qb.andWhere('u.is_verified = false');
     if (filter === 'shelters') qb.andWhere(`u.account_type = 'shelter'`);

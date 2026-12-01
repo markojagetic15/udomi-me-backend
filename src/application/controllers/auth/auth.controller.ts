@@ -26,6 +26,15 @@ class TwoFactorCodeDto {
   code: string;
 }
 
+// Where a recovery code can stand in for a lost authenticator.
+class SecondFactorDto {
+  @IsString()
+  @Matches(/^\s*(\d{3}\s?\d{3}|([0-9a-fA-F]{4}[-\s]?){3}[0-9a-fA-F]{4})\s*$/, {
+    message: 'INVALID_2FA_CODE',
+  })
+  code: string;
+}
+
 class ChangePasswordDto {
   @IsNotEmpty()
   @IsString()
@@ -55,7 +64,7 @@ export class AuthController {
   @Post('/login/2fa')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async login2fa(
-    @Body() body: TwoFactorCodeDto,
+    @Body() body: SecondFactorDto,
     @Cookies('mfa') mfaToken: string,
     @Res({ passthrough: true }) res: Response,
   ) {
@@ -81,10 +90,19 @@ export class AuthController {
   @Post('/me/2fa/disable')
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async disable2fa(
-    @Body() body: TwoFactorCodeDto,
+    @Body() body: SecondFactorDto,
     @Cookies('token') token: string,
   ) {
     return this.authService.disable2fa(token, body.code);
+  }
+
+  @Post('/me/2fa/recovery-codes')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async recoveryCodes(
+    @Body() body: TwoFactorCodeDto,
+    @Cookies('token') token: string,
+  ) {
+    return this.authService.regenerateRecoveryCodes(token, body.code);
   }
 
   @Post('/signup')
@@ -141,8 +159,11 @@ export class AuthController {
   }
 
   @Post('/logout')
-  async logout(@Res({ passthrough: true }) res: Response) {
-    return this.authService.logout(res);
+  async logout(
+    @Cookies('token') token: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.logout(token, res);
   }
 
   @Get('/google')
