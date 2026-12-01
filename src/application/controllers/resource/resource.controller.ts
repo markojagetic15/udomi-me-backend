@@ -14,6 +14,16 @@ import { Throttle } from '@nestjs/throttler';
 import { UserService } from '@services/user/user.service';
 import { UPLOAD_DIR } from '@shared/upload-dir';
 
+// Checked from the file's own first bytes: the declared type is the client's
+// claim, and SVG and other formats must never reach the image library.
+const isPhoto = (b: Buffer) =>
+  b.subarray(0, 3).toString('hex') === 'ffd8ff' || // JPEG
+  b.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' || // PNG
+  b.subarray(0, 4).toString('latin1') === 'GIF8' ||
+  (b.subarray(0, 4).toString('latin1') === 'RIFF' &&
+    b.subarray(8, 12).toString('latin1') === 'WEBP') ||
+  b.subarray(4, 8).toString('latin1') === 'ftyp'; // HEIC / AVIF
+
 // Listing images, stored on local disk (UPLOAD_DIR, a Docker volume in
 // production) and served by main.ts at /api/uploads/*. Every upload is
 // re-encoded to WebP, max 1600px — phone photos are 5-10MB otherwise.
@@ -36,6 +46,8 @@ export class ResourceController {
   ) {
     await this.userService.getMe(token, []);
     if (!file) throw new BadRequestException('An image file is required');
+    if (!isPhoto(file.buffer))
+      throw new BadRequestException('Unsupported or corrupt image');
 
     const id = uuidv4();
     try {

@@ -36,8 +36,10 @@ type Query = Record<string, string | string[] | undefined>;
 
 const str = (q: Query, k: string) => {
   const v = q[k];
-  const s = Array.isArray(v) ? v[0] : v;
-  return s === undefined || s === '' ? undefined : s;
+  const s: unknown = Array.isArray(v) ? v[0] : v;
+  // Saved searches arrive as JSON, so numbers and booleans are fine too.
+  if (typeof s === 'number' || typeof s === 'boolean') return String(s);
+  return typeof s === 'string' && s !== '' ? s : undefined;
 };
 
 const num = (q: Query, k: string, min = -Infinity, max = Infinity) => {

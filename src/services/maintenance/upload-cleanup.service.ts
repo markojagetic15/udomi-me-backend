@@ -1,7 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { readdir, stat, unlink } from 'fs/promises';
 import { join } from 'path';
-import { AppDataSource } from '@config/data-source';
+import { referencedUploads } from '@shared/upload-refs';
 import { UPLOAD_DIR } from '@shared/upload-dir';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -25,12 +25,7 @@ export class UploadCleanupService implements OnModuleInit, OnModuleDestroy {
 
   async run() {
     try {
-      const rows: { url: string }[] = await AppDataSource.query(`
-        SELECT img->>'url' AS url FROM listings, json_array_elements(COALESCE(images, '[]'::json)) img
-        UNION SELECT avatar_url FROM users WHERE avatar_url IS NOT NULL
-        UNION SELECT image_url FROM messages WHERE image_url IS NOT NULL
-        UNION SELECT adopter_update_image FROM listings WHERE adopter_update_image IS NOT NULL`);
-      const referenced = new Set(rows.map((r) => r.url?.split('/').pop()));
+      const referenced = await referencedUploads();
       let removed = 0;
       for (const f of await readdir(UPLOAD_DIR)) {
         if (!/^[0-9a-f-]{36}\.webp$/.test(f) || referenced.has(f)) continue;

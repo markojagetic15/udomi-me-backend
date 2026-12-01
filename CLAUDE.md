@@ -71,6 +71,23 @@ Listings have `listing_type` adoption/lost/found, health/temperament flags, fee,
 - `users.token_version` goes into every JWT as `v`. `getMe` rejects a mismatch (tokens without `v` count as 0). Changing the password bumps it and re-issues this session's cookie; a password reset or enabling 2FA bumps it, so every other session is logged out.
 - Two-factor login (TOTP, `shared/totp.ts`, RFC 6238, no dependency): `POST /me/2fa/setup` returns `{secret, otpauth_url}`, `POST /me/2fa/enable|disable {code}`. With `totp_enabled`, `/login` and the Google callback set only a 5-min httpOnly `mfa` cookie (a JWT signed with `JWT_SECRET + ':mfa'`, so it never works as a session). `/login` returns `{mfa_required: true}`, Google redirects to `/login?mfa=1`, and `POST /login/2fa {code}` sets the real cookie. `totp_last_step` refuses replayed codes. `requireAdmin` throws `ADMIN_2FA_REQUIRED` until the admin has 2FA on. `toJSON()` also strips `token_version`, `totp_secret` and `totp_last_step`.
 
+**Auth and messaging fixes (2026-12-01)**
+- Google sign-in to an *unverified* account clears its password, 2FA and reset links and bumps `token_version` (whoever created it never proved they own the address).
+- `ADMIN_EMAILS` grants admin only to verified accounts; `/me/2fa/setup` needs a verified email once email is on.
+- 2FA recovery codes: `/me/2fa/enable` returns 10 single-use `recovery_codes`; `/login/2fa` and `/me/2fa/disable` accept one; `POST /me/2fa/recovery-codes {code}` replaces the set. 5 code attempts per account per 15 min (`TOO_MANY_2FA_ATTEMPTS`, 429).
+- TOTP secrets are AES-GCM encrypted (`shared/secret-box.ts`, key derived from `JWT_SECRET`, so rotating it breaks authenticator codes; recovery codes keep working).
+- Session JWTs live 7 days (same as the cookie); logout revokes that token (`revoked_tokens`).
+- `GET /conversations/:id/messages?before=<messageId>` pages back through history. Update conversations with `updateConversation` (named columns), not by saving a loaded entity.
+
+**Backend review fixes (2026-12-01)** (Node 22)
+- Never delete an upload just because one record used it: `deleteUploadedFiles` skips files still referenced anywhere (`shared/upload-refs.ts`; add new upload columns there). Uploads are checked by their first bytes (JPEG/PNG/GIF/WebP/HEIC/AVIF).
+- Interest notifies the owner once per (listing, user). Adding interest/favorite needs a visible listing.
+- Reports survive listing deletion (`listing` null; `listing_title` and `reported_user` copied); admin delete resolves its open reports.
+- `users.last_adoption_post_at` keeps the daily limit after deletion; resubmitting a rejected post checks the open-post limit.
+- A private user adding a photo to an approved adoption post notifies admins (`listing_photos_changed`, in-app only, one unread per listing); the post stays live.
+- `PUT /listings/:id`: "" or null clears optional fields; title, description, images, category, gender can't be null.
+- Query strings go through `shared/query-string.ts` (repeated params arrive as arrays).
+
 Public user data always goes through `domain/user/public-user.ts` (`publicUser()` — first name + last initial, never email). `User.toJSON()` strips password/verification_token — return entity instances (use `Object.assign`, not spread, when adding fields).
 
 ## Folder structure — what goes where

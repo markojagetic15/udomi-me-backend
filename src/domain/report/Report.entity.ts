@@ -23,8 +23,16 @@ export class Report {
   @PrimaryColumn()
   id: string;
 
-  @ManyToOne(() => Listing, { onDelete: 'CASCADE' })
-  listing: Listing;
+  // null once the listing is deleted; the report itself stays.
+  @ManyToOne(() => Listing, { onDelete: 'SET NULL', nullable: true })
+  listing: Listing | null;
+
+  // Copied from the listing when reported, so the history survives it.
+  @Column({ nullable: true, type: 'text' })
+  listing_title: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  reported_user: User | null;
 
   // Reporter is kept anonymous to the listing owner; SET NULL so deleting the
   // reporter's account doesn't erase the report.

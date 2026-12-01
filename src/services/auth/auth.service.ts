@@ -7,6 +7,7 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import { User } from '@domain/user/User.entity';
 import { encrypt } from '@shared/encrypt';
@@ -21,9 +22,25 @@ import { MailService, frontendUrl } from '@shared/mail.service';
 import { emailCopy } from '@services/notification/email-copy';
 import { UserService } from '@services/user/user.service';
 import { totp } from '@shared/totp';
+import { secretBox } from '@shared/secret-box';
 
 const RESET_TTL_MS = 60 * 60 * 1000;
 const MFA_COOKIE = 'mfa';
+const MFA_MAX_ATTEMPTS = 5;
+const MFA_WINDOW_MINUTES = 15;
+const RECOVERY_CODE_COUNT = 10;
+
+// Typed back by hand, so case, spaces and dashes don't matter.
+const hashRecoveryCode = (code: string) =>
+  encrypt.hashToken(code.toLowerCase().replace(/[\s-]/g, ''));
+
+// `codes` are shown to the user once; only `hashes` are stored.
+const newRecoveryCodes = () => {
+  const codes = Array.from({ length: RECOVERY_CODE_COUNT }, () =>
+    randomBytes(8).toString('hex').match(/.{4}/g).join('-'),
+  );
+  return { codes, hashes: codes.map(hashRecoveryCode) };
+};
 
 @Injectable()
 export class AuthService {
@@ -68,14 +85,40 @@ export class AuthService {
     return { mfa_required: true };
   }
 
-  // Checks a code against the user's secret and records its time step, so the
-  // same code is refused the second time.
+  // Accepts an authenticator code or an unused recovery code, once each, with
+  // a per-account limit on tries.
   private async acceptCode(user: User, code: string) {
-    const step = user.totp_secret ? totp.verify(user.totp_secret, code) : null;
-    if (step === null || step <= (user.totp_last_step ?? -1)) {
-      throw new BadRequestException('INVALID_2FA_CODE');
+    const attempts = await this.userRepository.countTotpAttempt(
+      user.id,
+      MFA_WINDOW_MINUTES,
+    );
+    if (attempts > MFA_MAX_ATTEMPTS) {
+      throw new HttpException(
+        'TOO_MANY_2FA_ATTEMPTS',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
-    user.totp_last_step = step;
+
+    let ok = false;
+    if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) {
+      const step = user.totp_secret
+        ? totp.verify(secretBox.open(user.totp_secret), code)
+        : null;
+      ok =
+        step !== null &&
+        (await this.userRepository.claimTotpStep(user.id, step));
+    } else if (user.totp_enabled) {
+      ok = await this.userRepository.claimRecoveryCode(
+        user.id,
+        hashRecoveryCode(code),
+      );
+    }
+    if (!ok) throw new BadRequestException('INVALID_2FA_CODE');
+    await this.userRepository.save({
+      id: user.id,
+      totp_attempts: 0,
+      totp_attempts_since: null,
+    });
   }
 
   private tokenFor(user: Pick<User, 'id' | 'token_version'>) {
@@ -130,10 +173,6 @@ export class AuthService {
     if (user.is_banned) throw new ForbiddenException('ACCOUNT_BANNED');
 
     await this.acceptCode(user, code);
-    await this.userRepository.save({
-      id: user.id,
-      totp_last_step: user.totp_last_step,
-    });
     res.clearCookie(MFA_COOKIE, {
       httpOnly: true,
       sameSite: 'lax',
@@ -146,10 +185,15 @@ export class AuthService {
   // Step 1 of turning 2FA on: a fresh secret for the authenticator app. It
   // isn't active until confirmed with a code (enable2fa).
   async setup2fa(authToken: string) {
-    const me = await this.userService.getMe(authToken, []);
+    // Verified only (once email works): 2FA set up by someone who doesn't own
+    // the address would lock the real owner out.
+    const me = await this.userService.requireVerified(authToken);
     if (me.totp_enabled) throw new BadRequestException('TWO_FACTOR_ALREADY_ON');
     const secret = totp.generateSecret();
-    await this.userRepository.save({ id: me.id, totp_secret: secret });
+    await this.userRepository.save({
+      id: me.id,
+      totp_secret: secretBox.seal(secret),
+    });
     return { secret, otpauth_url: totp.otpauthUrl(secret, me.email) };
   }
 
@@ -159,11 +203,16 @@ export class AuthService {
     const me = await this.userService.getMe(authToken, []);
     if (me.totp_enabled) throw new BadRequestException('TWO_FACTOR_ALREADY_ON');
     await this.acceptCode(me, code);
-    me.totp_enabled = true;
-    me.token_version = (me.token_version ?? 0) + 1;
-    await this.userRepository.save(me);
-    this.setAuthCookie(res, this.tokenFor(me));
-    return { totp_enabled: true };
+    const { codes, hashes } = newRecoveryCodes();
+    const token_version = (me.token_version ?? 0) + 1;
+    await this.userRepository.save({
+      id: me.id,
+      totp_enabled: true,
+      totp_recovery_codes: hashes,
+      token_version,
+    });
+    this.setAuthCookie(res, this.tokenFor({ id: me.id, token_version }));
+    return { totp_enabled: true, recovery_codes: codes };
   }
 
   async disable2fa(authToken: string, code: string) {
@@ -175,8 +224,20 @@ export class AuthService {
       totp_enabled: false,
       totp_secret: null,
       totp_last_step: null,
+      totp_recovery_codes: null,
     });
     return { totp_enabled: false };
+  }
+
+  // A new set replaces the old one (also how accounts that enabled 2FA before
+  // recovery codes existed get theirs).
+  async regenerateRecoveryCodes(authToken: string, code: string) {
+    const me = await this.userService.getMe(authToken, []);
+    if (!me.totp_enabled) throw new BadRequestException('TWO_FACTOR_OFF');
+    await this.acceptCode(me, code);
+    const { codes, hashes } = newRecoveryCodes();
+    await this.userRepository.save({ id: me.id, totp_recovery_codes: hashes });
+    return { recovery_codes: codes };
   }
 
   async signup(body: RegisterDto, res: Response) {
@@ -319,7 +380,22 @@ export class AuthService {
     return { message: 'Password reset successfully' };
   }
 
-  async logout(res: Response) {
+  // Ends this session only: the token stops working even if it was copied.
+  async logout(authToken: string | undefined, res: Response) {
+    if (authToken) {
+      let expires: number | undefined;
+      try {
+        expires = encrypt.verifyToken(authToken).exp;
+      } catch {
+        // Invalid or expired: nothing to revoke.
+      }
+      if (expires) {
+        await this.authRepository.revokeSession(
+          authToken,
+          new Date(expires * 1000),
+        );
+      }
+    }
     res.clearCookie('token', {
       httpOnly: true,
       sameSite: 'lax',
@@ -354,10 +430,19 @@ export class AuthService {
       created.verification_token = null;
       user = await this.userRepository.save(created);
     } else if (!user.is_verified) {
-      // Google has verified the address.
+      // Google has verified the address, but whoever created this account never
+      // did: it may not be the same person. Drop every credential they set and
+      // end their sessions, so they can't get back in.
       user.is_verified = true;
       user.verification_token = null;
+      user.password = '';
+      user.token_version = (user.token_version ?? 0) + 1;
+      user.totp_enabled = false;
+      user.totp_secret = null;
+      user.totp_last_step = null;
+      user.totp_recovery_codes = null;
       await this.userRepository.save(user);
+      await this.authRepository.deleteForUser(user.id);
     }
 
     // The cookie carries the session (or the pending 2FA step); nothing

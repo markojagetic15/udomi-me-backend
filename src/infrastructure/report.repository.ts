@@ -11,7 +11,7 @@ export class ReportRepository {
     return dbCall('finding report', () =>
       this.reportRepository.findOne({
         where: { id },
-        relations: ['listing', 'listing.user', 'reporter'],
+        relations: ['listing', 'listing.user', 'reporter', 'reported_user'],
       }),
     );
   }
@@ -39,7 +39,7 @@ export class ReportRepository {
     return dbCall('finding reports', () =>
       this.reportRepository.findAndCount({
         where: { status },
-        relations: ['listing', 'listing.user', 'reporter'],
+        relations: ['listing', 'listing.user', 'reporter', 'reported_user'],
         order: { created_at: status === 'open' ? 'ASC' : 'DESC' },
         take,
         skip,
@@ -75,7 +75,7 @@ export class ReportRepository {
   findAgainstUser(userId: string): Promise<Report[]> {
     return dbCall('finding reports', () =>
       this.reportRepository.find({
-        where: { listing: { user: { id: userId } } },
+        where: { reported_user: { id: userId } },
         relations: ['listing', 'reporter'],
         order: { created_at: 'DESC' },
         take: 100,
@@ -98,8 +98,17 @@ export class ReportRepository {
   countUpheldAgainst(userId: string): Promise<number> {
     return dbCall('counting reports', () =>
       this.reportRepository.count({
-        where: { listing: { user: { id: userId } }, status: 'resolved' },
+        where: { reported_user: { id: userId }, status: 'resolved' },
       }),
+    );
+  }
+
+  async backfillReported() {
+    await dbCall('backfilling reports', () =>
+      this.reportRepository.query(`
+        UPDATE reports r SET listing_title = l.title, "reportedUserId" = l."userId"
+        FROM listings l
+        WHERE r."listingId" = l.id AND r."reportedUserId" IS NULL`),
     );
   }
 

@@ -3,6 +3,7 @@ import { DataSource } from 'typeorm';
 import { User } from '@domain/user/User.entity';
 import { Listing } from '@domain/listing/Listing.entity';
 import { PasswordResetToken } from '@domain/auth/PasswordResetToken.entity';
+import { RevokedToken } from '@domain/auth/RevokedToken.entity';
 import { Report } from '@domain/report/Report.entity';
 import { Conversation } from '@domain/messaging/Conversation.entity';
 import { Message } from '@domain/messaging/Message.entity';
@@ -26,6 +27,7 @@ export const AppDataSource = new DataSource({
     User,
     Listing,
     PasswordResetToken,
+    RevokedToken,
     Report,
     Conversation,
     Message,

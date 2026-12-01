@@ -12,6 +12,7 @@ import { UpdateUserDto } from '@application/dto/user/update-user.dto';
 import { ShelterApplicationDto } from '@application/dto/user/shelter-application.dto';
 import { encrypt } from '@shared/encrypt';
 import { UPLOAD_DIR } from '@shared/upload-dir';
+import { referencedUploads } from '@shared/upload-refs';
 import { UserRepository } from '@infrastructure/user.repository';
 import { ListingRepository } from '@infrastructure/listing.repository';
 import { AuthRepository } from '@infrastructure/auth.repository';
@@ -35,11 +36,15 @@ const uploadFilesFor = (url: string | null | undefined) => {
     : [];
 };
 
+// Call after the database change: files still referenced elsewhere are kept.
 export const deleteUploadedFiles = async (
   urls: (string | null | undefined)[],
 ) => {
+  if (!urls.some(Boolean)) return;
+  const used = await referencedUploads();
+  const unused = urls.filter((u) => u && !used.has(u.split('/').pop()));
   await Promise.all(
-    urls.flatMap(uploadFilesFor).map((f) => unlink(f).catch(() => undefined)),
+    unused.flatMap(uploadFilesFor).map((f) => unlink(f).catch(() => undefined)),
   );
 };
 
@@ -93,13 +98,18 @@ export class UserService {
     if (!user || (decode.v ?? 0) !== user.token_version) {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
+    if (await this.authRepository.isSessionRevoked(token)) {
+      throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
+    }
     if (user.is_banned) {
       throw new ForbiddenException('ACCOUNT_BANNED');
     }
 
-    // ADMIN_EMAILS bootstraps admins without touching the DB by hand.
+    // ADMIN_EMAILS bootstraps admins without touching the DB by hand. Only a
+    // verified address counts: anyone can sign up with someone else's.
     if (
       user.role !== 'admin' &&
+      user.is_verified &&
       adminEmails().includes(user.email.toLowerCase())
     ) {
       user.role = 'admin';

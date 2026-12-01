@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
 import { Report } from '@domain/report/Report.entity';
@@ -13,12 +14,17 @@ import { ReportRepository } from '@infrastructure/report.repository';
 import { UserService } from '../user/user.service';
 
 @Injectable()
-export class ReportService {
+export class ReportService implements OnModuleInit {
   constructor(
     private readonly userService: UserService,
     private readonly listingRepository: ListingRepository,
     private readonly reportRepository: ReportRepository,
   ) {}
+
+  // Fills the copied columns for reports filed before they existed.
+  async onModuleInit() {
+    await this.reportRepository.backfillReported();
+  }
 
   async reportListing(
     listingId: string,
@@ -38,6 +44,10 @@ export class ReportService {
     const report = new Report();
     report.id = uuidv4();
     report.listing = listing;
+    report.listing_title = listing.title;
+    report.reported_user = listing.user
+      ? ({ id: listing.user.id } as User)
+      : null;
     report.reporter = { id: me.id } as User;
     report.reason = body.reason;
     report.details = body.details?.trim() || null;

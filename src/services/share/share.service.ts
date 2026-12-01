@@ -78,9 +78,9 @@ export class ShareService {
         .replace(/\s*<meta[^>]*data-default[^>]*>/g, '')
         .replace(
           /<title>[\s\S]*?<\/title>/,
-          `<title>${escapeHtml(title)}</title>`,
+          () => `<title>${escapeHtml(title)}</title>`,
         )
-        .replace('</head>', `    ${tags}\n  </head>`)
+        .replace('</head>', () => `    ${tags}\n  </head>`)
     );
   }
 

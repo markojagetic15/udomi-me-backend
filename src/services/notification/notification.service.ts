@@ -3,7 +3,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { v4 as uuidv4 } from 'uuid';
+import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 import {
   Notification,
   NotificationType,
@@ -38,13 +38,16 @@ export class NotificationService {
     type: NotificationType,
     data: Data,
     email = true,
+    // Same key = same event: notified (and emailed) only the first time.
+    onceKey?: string,
   ): Promise<void> {
     const n = new Notification();
-    n.id = uuidv4();
+    n.id = onceKey ? uuidv5(onceKey, uuidv5.URL) : uuidv4();
     n.user = { id: user.id } as User;
     n.type = type;
     n.data = data;
-    await this.notificationRepository.save(n);
+    if (!onceKey) await this.notificationRepository.save(n);
+    else if (!(await this.notificationRepository.saveOnce(n))) return;
 
     if (email && user.email_notifications !== false && !user.is_banned) {
       const lang = user.language === 'en' ? 'en' : 'hr';
@@ -62,6 +65,21 @@ export class NotificationService {
   async notifyAdmins(type: NotificationType, data: Data): Promise<void> {
     const admins = await this.userRepository.findAdmins(adminEmails());
     await Promise.all(admins.map((a) => this.notify(a, type, data)));
+  }
+
+  // In-app only, and at most one unread per listing per admin, so repeated
+  // edits don't pile up.
+  async notifyAdminsPhotosChanged(data: Data & { listing_id: string }) {
+    const type = 'listing_photos_changed';
+    const admins = await this.userRepository.findAdmins(adminEmails());
+    for (const admin of admins) {
+      const waiting = await this.notificationRepository.hasUnreadForListing(
+        admin.id,
+        type,
+        data.listing_id,
+      );
+      if (!waiting) await this.notify(admin, type, data, false);
+    }
   }
 
   // Called after a listing is created: alert everyone whose saved search matches.

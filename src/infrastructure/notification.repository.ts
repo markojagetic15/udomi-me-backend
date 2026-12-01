@@ -13,6 +13,36 @@ export class NotificationRepository {
     return dbCall('saving notification', () => this.notifications.save(n));
   }
 
+  // False when a notification with this id already exists.
+  async saveOnce(n: Notification): Promise<boolean> {
+    const result = await dbCall('saving notification', () =>
+      this.notifications
+        .createQueryBuilder()
+        .insert()
+        .values(n)
+        .orIgnore()
+        .returning('id')
+        .execute(),
+    );
+    return result.raw.length > 0;
+  }
+
+  hasUnreadForListing(
+    userId: string,
+    type: string,
+    listingId: string,
+  ): Promise<boolean> {
+    return dbCall('finding notification', () =>
+      this.notifications
+        .createQueryBuilder('n')
+        .where('n."userId" = :userId', { userId })
+        .andWhere('n.type = :type', { type })
+        .andWhere('n.is_read = false')
+        .andWhere(`n.data::jsonb ->> 'listing_id' = :listingId`, { listingId })
+        .getExists(),
+    );
+  }
+
   findForUser(
     userId: string,
     take: number,

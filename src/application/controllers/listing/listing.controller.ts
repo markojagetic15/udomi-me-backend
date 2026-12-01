@@ -67,6 +67,7 @@ export class ListingController {
   }
 
   @Post('/:id/interest')
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   showInterest(@Param('id') id: string, @Cookies('token') token: string) {
     return this.listingService.showInterest(id, token);
   }
