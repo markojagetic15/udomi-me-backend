@@ -24,6 +24,7 @@ import { MessagingService } from '@services/messaging/messaging.service';
 import { NotificationService } from '@services/notification/notification.service';
 import { ShareService } from '@services/share/share.service';
 import { UploadCleanupService } from '@services/maintenance/upload-cleanup.service';
+import { AdoptionFollowupService } from '@services/listing/adoption-followup.service';
 import { UserRepository } from '@infrastructure/user.repository';
 import { ListingRepository } from '@infrastructure/listing.repository';
 import { AuthRepository } from '@infrastructure/auth.repository';
@@ -32,6 +33,7 @@ import { MessagingRepository } from '@infrastructure/messaging.repository';
 import { NotificationRepository } from '@infrastructure/notification.repository';
 import { AdminActionRepository } from '@infrastructure/admin-action.repository';
 import { MailService } from '@shared/mail.service';
+import { ListingImportService } from '@services/import/listing-import.service';
 import { User } from '@domain/user/User.entity';
 import { GoogleStrategy } from './auth/strategies/google.strategy';
 import { AppDataSource } from '@config/data-source';
@@ -74,7 +76,9 @@ import { AppDataSource } from '@config/data-source';
     NotificationService,
     ShareService,
     UploadCleanupService,
+    AdoptionFollowupService,
     MailService,
+    ListingImportService,
     UserRepository,
     ListingRepository,
     AuthRepository,

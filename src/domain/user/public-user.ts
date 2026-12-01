@@ -18,6 +18,8 @@ export const publicUser = (u: User | null | undefined) => {
     shelter_description: isShelter ? u.shelter_description : null,
     shelter_website: isShelter ? u.shelter_website : null,
     shelter_phone: isShelter ? u.shelter_phone : null,
+    shelter_iban: isShelter ? (u.shelter_iban ?? null) : null,
+    shelter_donation_url: isShelter ? (u.shelter_donation_url ?? null) : null,
     created_at: u.created_at,
   };
 };

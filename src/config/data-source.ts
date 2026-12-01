@@ -6,6 +6,8 @@ import { PasswordResetToken } from '@domain/auth/PasswordResetToken.entity';
 import { Report } from '@domain/report/Report.entity';
 import { Conversation } from '@domain/messaging/Conversation.entity';
 import { Message } from '@domain/messaging/Message.entity';
+import { MessageReaction } from '@domain/messaging/MessageReaction.entity';
+import { UserBlock } from '@domain/messaging/UserBlock.entity';
 import { Notification } from '@domain/notification/Notification.entity';
 import { SavedSearch } from '@domain/notification/SavedSearch.entity';
 import { AdminAction } from '@domain/admin/AdminAction.entity';
@@ -27,6 +29,8 @@ export const AppDataSource = new DataSource({
     Report,
     Conversation,
     Message,
+    MessageReaction,
+    UserBlock,
     Notification,
     SavedSearch,
     AdminAction,

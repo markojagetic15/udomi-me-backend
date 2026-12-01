@@ -94,6 +94,15 @@ export class ReportRepository {
     );
   }
 
+  // Reports on the user's listings that an admin acted on (not dismissed).
+  countUpheldAgainst(userId: string): Promise<number> {
+    return dbCall('counting reports', () =>
+      this.reportRepository.count({
+        where: { listing: { user: { id: userId } }, status: 'resolved' },
+      }),
+    );
+  }
+
   count(where: Partial<Report> = {}): Promise<number> {
     return dbCall('counting reports', () =>
       this.reportRepository.count({ where }),

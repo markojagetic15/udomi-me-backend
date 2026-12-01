@@ -21,8 +21,13 @@ export class Message {
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   sender: User;
 
+  // May be '' when the message is only a photo.
   @Column({ type: 'text' })
   body: string;
+
+  // An upload (/api/uploads/<uuid>.webp) sent in the chat.
+  @Column({ nullable: true, type: 'text' })
+  image_url: string | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;

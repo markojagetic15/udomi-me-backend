@@ -68,6 +68,39 @@ export const emailCopy = {
           footnote: "If you didn't request this, you can ignore this email.",
         },
 
+  // Shelter account created by the Udomi me team: the link sets the first
+  // password (same /reset-password page, longer validity).
+  shelterInvite: (
+    lang: Lang,
+    d: { shelter_name: string; token: string },
+  ): EmailContent => {
+    const name = escapeHtml(d.shelter_name);
+    const url = `${frontendUrl()}/reset-password?token=${encodeURIComponent(d.token)}`;
+    return lang === 'hr'
+      ? {
+          subject: `Profil skloništa ${d.shelter_name} na Udomi me`,
+          heading: 'Vaš profil je spreman',
+          paragraphs: [
+            `Otvorili smo verificirani profil skloništa <b>${name}</b> na Udomi me, besplatnoj platformi za udomljavanje životinja.`,
+            'Kliknite na gumb ispod i postavite lozinku. Nakon toga možete sami uređivati profil i dodavati ljubimce. Poveznica vrijedi 14 dana.',
+          ],
+          cta: { label: 'Postavi lozinku', url },
+          footnote:
+            'Lozinku kasnije možete promijeniti u postavkama profila. Ako ne želite profil, javite nam se odgovorom na ovu poruku.',
+        }
+      : {
+          subject: `${d.shelter_name} shelter profile on Udomi me`,
+          heading: 'Your profile is ready',
+          paragraphs: [
+            `We've created a verified shelter profile for <b>${name}</b> on Udomi me, a free pet adoption platform.`,
+            'Click the button below to set your password. You can then edit the profile and add pets yourself. The link is valid for 14 days.',
+          ],
+          cta: { label: 'Set password', url },
+          footnote:
+            "You can change the password later in your profile settings. If you don't want the profile, just reply to this email.",
+        };
+  },
+
   message: (lang: Lang, d: Data): EmailContent => {
     const from = escapeHtml(d.from_name);
     const title = escapeHtml(d.listing_title);
@@ -251,4 +284,77 @@ export const emailCopy = {
             url: `${frontendUrl()}/admin?tab=shelters`,
           },
         },
+
+  // To admins: a post is waiting in the approval queue.
+  listing_pending: (lang: Lang, d: Data): EmailContent => {
+    const url = `${frontendUrl()}/admin?tab=approvals`;
+    return lang === 'hr'
+      ? {
+          subject: `Ljubimac čeka odobrenje: ${d.listing_title}`,
+          heading: 'Novi ljubimac čeka odobrenje',
+          paragraphs: [
+            `<b>${escapeHtml(d.listing_title)}</b> (${escapeHtml(d.from_name)}) čeka pregled prije objave.`,
+          ],
+          cta: { label: 'Admin panel', url },
+        }
+      : {
+          subject: `Pet awaiting approval: ${d.listing_title}`,
+          heading: 'A new pet is awaiting approval',
+          paragraphs: [
+            `<b>${escapeHtml(d.listing_title)}</b> (${escapeHtml(d.from_name)}) is waiting for review before it goes live.`,
+          ],
+          cta: { label: 'Admin panel', url },
+        };
+  },
+
+  listing_approved: (lang: Lang, d: Data): EmailContent => {
+    const url = `${frontendUrl()}/animal/${d.listing_id}`;
+    return lang === 'hr'
+      ? {
+          subject: `${d.listing_title} je objavljen/a`,
+          heading: 'Vaš ljubimac je objavljen',
+          paragraphs: [
+            `Pregledali smo objavu <b>${escapeHtml(d.listing_title)}</b> i sada je vidljiva svima. Sretno u pronalasku novog doma!`,
+          ],
+          cta: { label: 'Pogledaj ljubimca', url },
+          footnote: footnote(lang),
+        }
+      : {
+          subject: `${d.listing_title} is now live`,
+          heading: 'Your pet is now live',
+          paragraphs: [
+            `We reviewed <b>${escapeHtml(d.listing_title)}</b> and it is now visible to everyone. Good luck finding a new home!`,
+          ],
+          cta: { label: 'View pet', url },
+          footnote: footnote(lang),
+        };
+  },
+
+  listing_rejected: (lang: Lang, d: Data): EmailContent => {
+    const url = `${frontendUrl()}/profile`;
+    const reason = d.reason ? [`<b>${escapeHtml(d.reason)}</b>`] : [];
+    return lang === 'hr'
+      ? {
+          subject: `${d.listing_title} nije odobren/a`,
+          heading: 'Objava nije odobrena',
+          paragraphs: [
+            `Objava <b>${escapeHtml(d.listing_title)}</b> nije odobrena.`,
+            ...reason,
+            'Možete je urediti u svom profilu i ponovno poslati na pregled.',
+          ],
+          cta: { label: 'Moji ljubimci', url },
+          footnote: footnote(lang),
+        }
+      : {
+          subject: `${d.listing_title} was not approved`,
+          heading: 'Post not approved',
+          paragraphs: [
+            `<b>${escapeHtml(d.listing_title)}</b> was not approved.`,
+            ...reason,
+            'You can edit it in your profile and send it for review again.',
+          ],
+          cta: { label: 'My pets', url },
+          footnote: footnote(lang),
+        };
+  },
 };

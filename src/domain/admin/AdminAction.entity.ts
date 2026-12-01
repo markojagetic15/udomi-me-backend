@@ -19,7 +19,12 @@ export type AdminActionType =
   | 'approve_shelter'
   | 'reject_shelter'
   | 'message_user'
-  | 'broadcast_message';
+  | 'broadcast_message'
+  | 'approve_listing'
+  | 'reject_listing'
+  | 'create_shelter'
+  | 'shelter_invite'
+  | 'shelter_donations';
 
 // Audit trail of every admin action. target_label is a snapshot (email /
 // listing title) so the entry stays readable after the target is deleted.

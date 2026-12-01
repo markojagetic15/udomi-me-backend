@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -18,7 +19,9 @@ import { MessagingRepository } from '@infrastructure/messaging.repository';
 import { NotificationRepository } from '@infrastructure/notification.repository';
 import { Pagination } from '@shared/pagination.helper';
 import { User } from '@domain/user/User.entity';
+import { publicListing } from '@domain/listing/public-listing';
 import { publicUser } from '@domain/user/public-user';
+import { normalizeIban } from '@domain/user/iban';
 import { adminEmails } from '@services/notification/notification.service';
 import { NotificationService } from '@services/notification/notification.service';
 import { MailService } from '@shared/mail.service';
@@ -38,6 +41,21 @@ export const deleteUploadedFiles = async (
   await Promise.all(
     urls.flatMap(uploadFilesFor).map((f) => unlink(f).catch(() => undefined)),
   );
+};
+
+// Sets a shelter's donation details (empty clears). Returns whether the IBAN
+// changed, which the admins are told about.
+export const setDonationDetails = (
+  user: User,
+  body: { shelter_iban?: string; shelter_donation_url?: string },
+) => {
+  const raw = body.shelter_iban?.trim();
+  const iban = raw ? normalizeIban(raw) : null;
+  if (raw && !iban) throw new BadRequestException('INVALID_IBAN');
+  const changed = iban !== (user.shelter_iban ?? null);
+  user.shelter_iban = iban;
+  user.shelter_donation_url = body.shelter_donation_url?.trim() || null;
+  return changed;
 };
 
 @Injectable()
@@ -62,7 +80,7 @@ export class UserService {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
 
-    let decode: { id: string };
+    let decode: { id: string; v?: number };
     try {
       decode = encrypt.verifyToken(token);
     } catch {
@@ -71,7 +89,8 @@ export class UserService {
 
     const user = await this.userRepository.findById(decode.id, relations);
 
-    if (!user) {
+    // Tokens issued before token_version existed carry no `v` and count as 0.
+    if (!user || (decode.v ?? 0) !== user.token_version) {
       throw new HttpException('Unauthorized', HttpStatus.UNAUTHORIZED);
     }
     if (user.is_banned) {
@@ -103,6 +122,9 @@ export class UserService {
   async requireAdmin(token: string) {
     const me = await this.getMe(token, []);
     if (me.role !== 'admin') throw new ForbiddenException('Admins only');
+    // Enabling 2FA bumps token_version, so every admin session that gets past
+    // this went through the code step.
+    if (!me.totp_enabled) throw new ForbiddenException('ADMIN_2FA_REQUIRED');
     return me;
   }
 
@@ -147,11 +169,20 @@ export class UserService {
     me.shelter_description = body.shelter_description.trim();
     me.shelter_website = body.shelter_website?.trim() || null;
     me.shelter_phone = body.shelter_phone?.trim() || null;
+    const ibanChanged = setDonationDetails(me, body);
 
     // Editing contact details keeps a verified badge; renaming re-triggers review.
     const needsReview = me.shelter_status !== 'verified' || identityChanged;
     if (needsReview) me.shelter_status = 'pending';
     await this.userRepository.save(me);
+
+    // A verified shelter pointing donations at a new account: worth a look.
+    if (!needsReview && ibanChanged && me.shelter_iban) {
+      await this.notificationService.notifyAdmins('shelter_donation_changed', {
+        user_id: me.id,
+        shelter_name: me.shelter_name,
+      });
+    }
 
     if (needsReview) {
       await this.notificationService.notifyAdmins('shelter_application', {
@@ -181,6 +212,7 @@ export class UserService {
         user: { id: user.id },
         is_adopted: true,
         is_hidden: false,
+        review_status: 'approved',
       }),
     ]);
     return {
@@ -200,7 +232,7 @@ export class UserService {
       id,
     );
     return {
-      listings: listings.map((l) => ({ ...l, user: publicUser(l.user) })),
+      listings: listings.map(publicListing),
       meta: { total, page, take, totalPages: Math.ceil(total / take) },
     };
   }
@@ -211,8 +243,8 @@ export class UserService {
       'favorite_listings.user',
     ]);
     return me.favorite_listings
-      .filter((l) => !l.is_hidden)
-      .map((l) => ({ ...l, user: publicUser(l.user) }));
+      .filter((l) => !l.is_hidden && l.review_status === 'approved')
+      .map(publicListing);
   }
 
   // GDPR art. 17: deletes the account and everything that cascades from it
@@ -228,10 +260,14 @@ export class UserService {
   // listings, conversations, messages, notifications, saved searches), reset
   // tokens, and every uploaded photo file.
   async deleteAccount(user: User) {
-    const listings = await this.listingRepository.findImagesByOwner(user.id);
+    const [listings, sent] = await Promise.all([
+      this.listingRepository.findImagesByOwner(user.id),
+      this.messagingRepository.findSentBy(user.id),
+    ]);
     const files = [
       user.avatar_url,
       ...listings.flatMap((l) => (l.images ?? []).map((i) => i.url)),
+      ...sent.map((m) => m.image_url),
     ];
     await this.authRepository.deleteForUser(user.id);
     await this.userRepository.remove(user);
@@ -255,6 +291,7 @@ export class UserService {
       messages_sent: messages.map((m) => ({
         conversation_id: m.conversation?.id,
         body: m.body,
+        image_url: m.image_url,
         created_at: m.created_at,
       })),
       saved_searches: savedSearches,

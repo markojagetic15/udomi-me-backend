@@ -11,6 +11,18 @@ import { Listing } from '../listing/Listing.entity';
 import { User } from '../user/User.entity';
 import { Message } from './Message.entity';
 
+export interface AdoptionApplication {
+  housing: 'house' | 'flat';
+  has_yard: boolean;
+  renting: boolean;
+  landlord_ok?: boolean;
+  has_children: boolean;
+  other_pets?: string;
+  experience?: string;
+  hours_alone: number;
+  submitted_at: string;
+}
+
 // One thread per (listing, interested user). `owner` is the listing owner at
 // the time the thread started; `participant` is the person who reached out.
 @Entity({ name: 'conversations' })
@@ -47,6 +59,11 @@ export class Conversation {
   // with an official badge. One per (admin, user), reused for later messages.
   @Column({ default: false })
   is_support: boolean;
+
+  // Questionnaire the participant filled in when first contacting the owner
+  // of an adoption listing. null for older threads and lost/found.
+  @Column({ nullable: true, type: 'jsonb' })
+  application: AdoptionApplication | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;

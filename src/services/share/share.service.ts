@@ -7,12 +7,12 @@ import { ListingRepository } from '@infrastructure/listing.repository';
 import { UPLOAD_DIR } from '@shared/upload-dir';
 import { escapeHtml, frontendUrl } from '@shared/mail.service';
 
-// The SPA's index.html is served by the udomi-frontend container; we fetch it
+// The SPA's index.html is served by the frontend container; we fetch it
 // once a minute and inject per-listing Open Graph tags so link previews
 // (WhatsApp, Facebook, Viber...) show the animal. Browsers get the same page
 // and boot the SPA normally.
 const FRONTEND_INTERNAL_URL =
-  process.env.FRONTEND_INTERNAL_URL || 'http://udomi-frontend';
+  process.env.FRONTEND_INTERNAL_URL || 'http://frontend';
 const OG_DIR = join(UPLOAD_DIR, 'og');
 const UUID = /^[0-9a-f-]{36}$/;
 
@@ -35,7 +35,13 @@ export class ShareService {
     const html = await this.indexHtml();
     if (!UUID.test(id)) return html;
     const listing = await this.listingRepository.findById(id, ['user']);
-    if (!listing || listing.is_hidden || listing.user?.is_banned) return html;
+    if (
+      !listing ||
+      listing.is_hidden ||
+      listing.review_status !== 'approved' ||
+      listing.user?.is_banned
+    )
+      return html;
 
     const image = [...(listing.images ?? [])].sort(
       (a, b) => a.position - b.position,

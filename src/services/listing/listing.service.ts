@@ -5,9 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { v4 as uuidv4 } from 'uuid';
-import { Listing } from '@domain/listing/Listing.entity';
+import { isPetProfile, Listing } from '@domain/listing/Listing.entity';
+import { publicListing } from '@domain/listing/public-listing';
 import { User } from '@domain/user/User.entity';
 import { publicUser, displayName } from '@domain/user/public-user';
+import { MessagingRepository } from '@infrastructure/messaging.repository';
 import {
   parseListingFilters,
   parseListingSort,
@@ -16,6 +18,13 @@ import { UserService, deleteUploadedFiles } from '../user/user.service';
 import { NotificationService } from '../notification/notification.service';
 import { CreateListingDto } from '@application/dto/listing/create-listing.dto';
 import { UpdateListingDto } from '@application/dto/listing/update-listing.dto';
+import {
+  ACTIVE_ADOPTION_LIMIT,
+  DAILY_ADOPTION_LIMIT,
+  ReviewReason,
+  isTrustedPoster,
+  looksLikeSale,
+} from '@domain/listing/moderation';
 import { Pagination } from '@shared/pagination.helper';
 import { ListingRepository } from '@infrastructure/listing.repository';
 import { UserRepository } from '@infrastructure/user.repository';
@@ -28,7 +37,8 @@ const pageOf = (p: Pagination, max = 48) => {
   return { take, page, skip: (page - 1) * take };
 };
 
-const withPublicOwner = (l: Listing) => ({ ...l, user: publicUser(l.user) });
+const withPublicOwner = publicListing;
+const OWN_UPLOAD = /^\/api\/uploads\/[0-9a-f-]{36}\.webp$/;
 
 @Injectable()
 export class ListingService {
@@ -37,28 +47,111 @@ export class ListingService {
     private readonly notificationService: NotificationService,
     private readonly listingRepository: ListingRepository,
     private readonly userRepository: UserRepository,
+    private readonly messagingRepository: MessagingRepository,
   ) {}
 
   private validateByType(type: string, body: Partial<CreateListingDto>) {
-    if (type === 'adoption' && body.date_of_birth === undefined) {
-      throw new BadRequestException(
-        'date_of_birth is required for adoption listings',
-      );
+    if (isPetProfile(type as Listing['listing_type'])) {
+      if (body.date_of_birth === undefined)
+        throw new BadRequestException(
+          'date_of_birth is required for adoption listings',
+        );
+      return;
     }
-    if (type !== 'adoption' && !body.address && !body.city) {
+    if (!body.address && !body.city) {
       throw new BadRequestException(
         'A location is required for lost/found listings',
       );
     }
   }
 
+  // Private users can't charge for a pet: rehoming here is free, selling
+  // isn't allowed (terms + Croatian animal-protection rules).
+  private checkFee(user: User, fee: number | null | undefined) {
+    if (fee && !isTrustedPoster(user))
+      throw new BadRequestException('FEE_NOT_ALLOWED');
+  }
+
+  private async checkActiveLimit(user: User) {
+    if (isTrustedPoster(user)) return;
+    const open = await this.listingRepository.countOpenAdoptions(user.id);
+    if (open >= ACTIVE_ADOPTION_LIMIT)
+      throw new BadRequestException('LISTING_LIMIT_REACHED');
+  }
+
+  private async checkDailyLimit(user: User) {
+    if (isTrustedPoster(user)) return;
+    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const today = await this.listingRepository.countAdoptionsCreatedSince(
+      user.id,
+      since,
+    );
+    if (today >= DAILY_ADOPTION_LIMIT)
+      throw new BadRequestException('DAILY_LISTING_LIMIT');
+  }
+
+  // Why a private user's adoption post needs an admin first, or null.
+  private async reviewReason(
+    user: User,
+    text: { title?: string; description?: string | null },
+  ): Promise<ReviewReason | null> {
+    if (isTrustedPoster(user)) return null;
+    const approved = await this.listingRepository.count({
+      user: { id: user.id },
+      listing_type: 'adoption',
+      review_status: 'approved',
+    });
+    if (!approved) return 'first_listing';
+    if (looksLikeSale(text.title, text.description)) return 'selling_words';
+    return null;
+  }
+
+  private notifyAdminsPending(listing: Listing, owner: User) {
+    this.notificationService
+      .notifyAdmins('listing_pending', {
+        listing_id: listing.id,
+        listing_title: listing.title,
+        from_name: displayName(owner),
+      })
+      .catch((e) => console.error('Pending listing alert failed:', e));
+  }
+
+  // Admins may post as a verified shelter (listings imported from the
+  // shelter's own posts). Everyone else posts as themselves.
+  private async poster(body: CreateListingDto, token: string) {
+    if (!body.on_behalf_of && !body.source_url)
+      return this.userService.requireVerified(token);
+    await this.userService.requireAdmin(token);
+    if (!body.on_behalf_of) return this.userService.getMe(token, []);
+    const shelter = await this.userRepository.findById(body.on_behalf_of);
+    if (
+      !shelter ||
+      shelter.is_banned ||
+      shelter.account_type !== 'shelter' ||
+      shelter.shelter_status !== 'verified'
+    )
+      throw new BadRequestException('NOT_A_VERIFIED_SHELTER');
+    return shelter;
+  }
+
   async createListing(body: CreateListingDto, token: string) {
-    const user = await this.userService.requireVerified(token);
+    const fields = { ...body };
+    delete fields.on_behalf_of;
+    const user = await this.poster(body, token);
     const type = body.listing_type ?? 'adoption';
     this.validateByType(type, body);
+    if (type === 'foster' && !isTrustedPoster(user))
+      throw new BadRequestException('FOSTER_SHELTERS_ONLY');
+    if (type !== 'adoption') fields.adoption_fee = null;
+    this.checkFee(user, fields.adoption_fee);
+    if (type === 'adoption') {
+      await this.checkActiveLimit(user);
+      await this.checkDailyLimit(user);
+    }
 
     const listing = new Listing();
-    Object.assign(listing, body);
+    Object.assign(listing, fields);
+    listing.source_url = fields.source_url ?? null;
     listing.id = uuidv4();
     listing.listing_type = type;
     listing.user = { id: user.id } as User;
@@ -68,13 +161,21 @@ export class ListingService {
     listing.is_urgent = body.is_urgent ?? false;
     listing.event_date = body.event_date ? new Date(body.event_date) : null;
     listing.number_of_interested_users = 0;
+    const reason =
+      type === 'adoption' ? await this.reviewReason(user, body) : null;
+    listing.review_status = reason ? 'pending' : 'approved';
+    listing.review_reason = reason;
+    listing.rejection_reason = null;
 
     await this.listingRepository.save(listing);
 
     // Fire-and-forget: alerts shouldn't slow down or fail the publish.
-    this.notificationService
-      .notifySavedSearches(listing, user)
-      .catch((e) => console.error('Saved search alerts failed:', e));
+    // Pending posts alert saved searches once an admin approves them.
+    if (reason) this.notifyAdminsPending(listing, user);
+    else
+      this.notificationService
+        .notifySavedSearches(listing, user)
+        .catch((e) => console.error('Saved search alerts failed:', e));
 
     return { listing: withPublicOwner({ ...listing, user } as Listing) };
   }
@@ -83,18 +184,47 @@ export class ListingService {
     const user = await this.userService.getMe(token, []);
     const listing = await this.listingRepository.findById(id, ['user']);
     if (!listing) throw new NotFoundException('Listing not found');
-    if (listing.user?.id !== user.id) {
+    // Admins manage shelter listings too (they may have posted them).
+    const adminForShelter =
+      user.role === 'admin' && listing.user?.account_type === 'shelter';
+    if (listing.user?.id !== user.id && !adminForShelter) {
       throw new ForbiddenException('You can only change your own listings');
     }
     return { user, listing };
   }
 
   async updateListing(id: string, body: UpdateListingDto, token: string) {
-    const { listing } = await this.ownListing(id, token);
+    const { user, listing } = await this.ownListing(id, token);
     this.validateByType(listing.listing_type, {
       ...listing,
       ...body,
     } as Partial<CreateListingDto>);
+    if (body.adoption_fee !== listing.adoption_fee)
+      this.checkFee(user, body.adoption_fee);
+
+    // Editing a rejected post resubmits it; adding selling words to a live
+    // one sends it back to the queue.
+    let review: Partial<Listing> = {};
+    if (listing.listing_type === 'adoption' && !isTrustedPoster(user)) {
+      const title = body.title ?? listing.title;
+      const description =
+        body.description !== undefined ? body.description : listing.description;
+      if (listing.review_status === 'rejected') {
+        review = {
+          review_status: 'pending',
+          review_reason: looksLikeSale(title, description)
+            ? 'selling_words'
+            : listing.review_reason,
+          rejection_reason: null,
+        };
+      } else if (
+        listing.review_status === 'approved' &&
+        looksLikeSale(title, description) &&
+        !looksLikeSale(listing.title, listing.description)
+      ) {
+        review = { review_status: 'pending', review_reason: 'selling_words' };
+      }
+    }
 
     const removedImages = body.images
       ? (listing.images ?? []).filter(
@@ -105,11 +235,14 @@ export class ListingService {
     const { event_date, ...rest } = body;
     await this.listingRepository.update(listing.id, {
       ...rest,
+      ...review,
       ...(event_date !== undefined
         ? { event_date: event_date ? new Date(event_date) : null }
         : {}),
     });
     await deleteUploadedFiles(removedImages.map((i) => i.url));
+    if (review.review_status === 'pending')
+      this.notifyAdminsPending({ ...listing, ...body } as Listing, user);
 
     const updated = await this.listingRepository.findById(id, ['user']);
     return { listing: withPublicOwner(updated!) };
@@ -124,22 +257,97 @@ export class ListingService {
 
   // Owner can pause/resume a listing without deleting it.
   async setActive(id: string, active: boolean, token: string) {
-    const { listing } = await this.ownListing(id, token);
+    const { user, listing } = await this.ownListing(id, token);
+    if (
+      active &&
+      listing.is_active === false &&
+      listing.listing_type === 'adoption' &&
+      !listing.is_adopted &&
+      listing.review_status !== 'rejected'
+    )
+      await this.checkActiveLimit(user);
     listing.is_active = active;
     await this.listingRepository.save(listing);
     return { listing: withPublicOwner(listing) };
   }
 
-  async markAsAdopted(id: string, token: string, story?: string) {
+  // People who messaged the owner about this pet: who the owner can name as
+  // the adopter when marking it adopted.
+  async adopterCandidates(id: string, token: string) {
     const { listing } = await this.ownListing(id, token);
+    const threads = await this.messagingRepository.findListingParticipants(
+      listing.id,
+    );
+    return {
+      candidates: threads
+        .filter((c) => c.participant && !c.participant.is_banned)
+        .map((c) => publicUser(c.participant)),
+    };
+  }
+
+  async markAsAdopted(
+    id: string,
+    token: string,
+    story?: string,
+    adopterId?: string,
+  ) {
+    const { listing } = await this.ownListing(id, token);
+    if (adopterId) {
+      const threads = await this.messagingRepository.findListingParticipants(
+        listing.id,
+      );
+      if (!threads.some((c) => c.participant?.id === adopterId))
+        throw new BadRequestException('NOT_A_CANDIDATE');
+    }
     listing.is_adopted = true;
     listing.adopted_at = new Date();
     listing.adoption_story = story?.trim() || null;
+    listing.adopter_id =
+      listing.listing_type === 'adoption' ? (adopterId ?? null) : null;
+    listing.followup_sent_at = null;
     await this.listingRepository.save(listing);
     return {
       message: 'Listing marked as adopted',
       listing: withPublicOwner(listing),
     };
+  }
+
+  // The adopter's answer to the follow-up: a few words and a photo, shown on
+  // the listing and the stories page. Can be edited later.
+  async submitAdopterUpdate(
+    id: string,
+    token: string,
+    text: string,
+    imageUrl?: string,
+  ) {
+    const me = await this.userService.getMe(token, []);
+    const listing = await this.listingRepository.findById(id, ['user']);
+    if (!listing || !listing.is_adopted || listing.adopter_id !== me.id)
+      throw new NotFoundException('Listing not found');
+    if (imageUrl && !OWN_UPLOAD.test(imageUrl))
+      throw new BadRequestException('Invalid image');
+    const first = !listing.adopter_update_at;
+    const oldImage = listing.adopter_update_image;
+    listing.adopter_update = text.trim();
+    listing.adopter_update_image = imageUrl ?? null;
+    listing.adopter_update_at = new Date();
+    await this.listingRepository.save(listing);
+    if (oldImage && oldImage !== listing.adopter_update_image)
+      await deleteUploadedFiles([oldImage]);
+    if (first && listing.user)
+      this.notificationService
+        .notify(
+          listing.user,
+          'adopter_update',
+          {
+            listing_id: listing.id,
+            listing_title: listing.title,
+            from_name: displayName(me),
+          },
+          false,
+        )
+        .catch((e) => console.error('Adopter update alert failed:', e));
+    return { listing: withPublicOwner(listing) };
   }
 
   async updateAdoptionStory(id: string, token: string, story?: string) {
@@ -198,21 +406,33 @@ export class ListingService {
     };
   }
 
-  // Hidden/paused listings are only visible to their owner and admins.
+  // Hidden, paused and not-yet-approved listings are only visible to their
+  // owner and admins.
   async getListingById(id: string, token?: string) {
     const listing = await this.listingRepository.findById(id, ['user']);
     if (!listing) throw new NotFoundException('Listing not found');
 
     const restricted =
       listing.is_hidden ||
+      listing.review_status !== 'approved' ||
       listing.is_active === false ||
       listing.user?.is_banned;
+    // Only looked up when it matters: restricted listings, and adopted ones
+    // (the adopter sees the follow-up form).
+    const me =
+      restricted || listing.adopter_id
+        ? await this.userService.getMeOptional(token)
+        : null;
     if (restricted) {
-      const me = await this.userService.getMeOptional(token);
       const allowed = me && (me.id === listing.user?.id || me.role === 'admin');
       if (!allowed) throw new NotFoundException('Listing not found');
     }
-    return { listing: withPublicOwner(listing) };
+    return {
+      listing: {
+        ...withPublicOwner(listing),
+        viewer_is_adopter: !!me && me.id === listing.adopter_id,
+      },
+    };
   }
 
   async favoriteListing(id: string, token: string) {

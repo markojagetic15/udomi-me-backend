@@ -20,8 +20,10 @@ import { Response } from 'express';
 import { MailService, frontendUrl } from '@shared/mail.service';
 import { emailCopy } from '@services/notification/email-copy';
 import { UserService } from '@services/user/user.service';
+import { totp } from '@shared/totp';
 
 const RESET_TTL_MS = 60 * 60 * 1000;
+const MFA_COOKIE = 'mfa';
 
 @Injectable()
 export class AuthService {
@@ -46,16 +48,51 @@ export class AuthService {
     });
   }
 
+  // Last step of every login: straight in, or (2FA on) a short-lived pending
+  // cookie that POST /login/2fa exchanges for the session.
+  private startSession(user: User, res: Response) {
+    if (!user.totp_enabled) {
+      this.setAuthCookie(res, this.tokenFor(user));
+      return user;
+    }
+    res.cookie(
+      MFA_COOKIE,
+      encrypt.generateMfaToken({ id: user.id, v: user.token_version ?? 0 }),
+      {
+        httpOnly: true,
+        secure: res.req.secure,
+        sameSite: 'lax',
+        maxAge: 5 * 60 * 1000,
+      },
+    );
+    return { mfa_required: true };
+  }
+
+  // Checks a code against the user's secret and records its time step, so the
+  // same code is refused the second time.
+  private async acceptCode(user: User, code: string) {
+    const step = user.totp_secret ? totp.verify(user.totp_secret, code) : null;
+    if (step === null || step <= (user.totp_last_step ?? -1)) {
+      throw new BadRequestException('INVALID_2FA_CODE');
+    }
+    user.totp_last_step = step;
+  }
+
+  private tokenFor(user: Pick<User, 'id' | 'token_version'>) {
+    return encrypt.generateToken({ id: user.id, v: user.token_version ?? 0 });
+  }
+
   private lang(user: Pick<User, 'language'>) {
     return user.language === 'en' ? 'en' : 'hr';
   }
 
-  private sendVerification(user: User) {
+  // `token` is the raw one for the link; the user row holds only its hash.
+  private sendVerification(user: User, token: string) {
     return this.mail.send(
       { email: user.email, name: `${user.first_name} ${user.last_name}` },
       emailCopy.verify(this.lang(user), {
         name: user.first_name,
-        token: user.verification_token!,
+        token,
       }),
       this.lang(user),
     );
@@ -68,13 +105,78 @@ export class AuthService {
     // addresses have accounts.
     const invalid = new UnauthorizedException('INVALID_CREDENTIALS');
     if (!user) throw invalid;
-    if (!user.password) throw new UnauthorizedException('GOOGLE_ACCOUNT');
+    if (!user.password)
+      throw new UnauthorizedException(
+        // Shelter opened by the team that hasn't used its invite link yet.
+        user.account_type === 'shelter' ? 'PASSWORD_NOT_SET' : 'GOOGLE_ACCOUNT',
+      );
     if (!(await encrypt.comparepassword(user.password, body.password)))
       throw invalid;
     if (user.is_banned) throw new ForbiddenException('ACCOUNT_BANNED');
 
-    this.setAuthCookie(res, encrypt.generateToken({ id: user.id }));
+    return this.startSession(user, res);
+  }
+
+  async verifyLogin2fa(mfaToken: string, code: string, res: Response) {
+    let pending: { id: string; v: number };
+    try {
+      pending = encrypt.verifyMfaToken(mfaToken);
+    } catch {
+      throw new UnauthorizedException('MFA_EXPIRED');
+    }
+    const user = await this.userRepository.findById(pending.id);
+    if (!user || !user.totp_enabled || pending.v !== user.token_version)
+      throw new UnauthorizedException('MFA_EXPIRED');
+    if (user.is_banned) throw new ForbiddenException('ACCOUNT_BANNED');
+
+    await this.acceptCode(user, code);
+    await this.userRepository.save({
+      id: user.id,
+      totp_last_step: user.totp_last_step,
+    });
+    res.clearCookie(MFA_COOKIE, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: res.req.secure,
+    });
+    this.setAuthCookie(res, this.tokenFor(user));
     return user;
+  }
+
+  // Step 1 of turning 2FA on: a fresh secret for the authenticator app. It
+  // isn't active until confirmed with a code (enable2fa).
+  async setup2fa(authToken: string) {
+    const me = await this.userService.getMe(authToken, []);
+    if (me.totp_enabled) throw new BadRequestException('TWO_FACTOR_ALREADY_ON');
+    const secret = totp.generateSecret();
+    await this.userRepository.save({ id: me.id, totp_secret: secret });
+    return { secret, otpauth_url: totp.otpauthUrl(secret, me.email) };
+  }
+
+  // Signs out every other session, which logged in without a code, and keeps
+  // this one.
+  async enable2fa(authToken: string, code: string, res: Response) {
+    const me = await this.userService.getMe(authToken, []);
+    if (me.totp_enabled) throw new BadRequestException('TWO_FACTOR_ALREADY_ON');
+    await this.acceptCode(me, code);
+    me.totp_enabled = true;
+    me.token_version = (me.token_version ?? 0) + 1;
+    await this.userRepository.save(me);
+    this.setAuthCookie(res, this.tokenFor(me));
+    return { totp_enabled: true };
+  }
+
+  async disable2fa(authToken: string, code: string) {
+    const me = await this.userService.getMe(authToken, []);
+    if (!me.totp_enabled) return { totp_enabled: false };
+    await this.acceptCode(me, code);
+    await this.userRepository.save({
+      id: me.id,
+      totp_enabled: false,
+      totp_secret: null,
+      totp_last_step: null,
+    });
+    return { totp_enabled: false };
   }
 
   async signup(body: RegisterDto, res: Response) {
@@ -94,13 +196,14 @@ export class AuthService {
     user.email = email.trim().toLowerCase();
     user.password = await encrypt.encryptpass(password);
     user.is_verified = false;
-    user.verification_token = uuidv4();
+    const verificationToken = uuidv4();
+    user.verification_token = encrypt.hashToken(verificationToken);
     user.language = body.language ?? 'hr';
 
     await this.userRepository.save(user);
-    await this.sendVerification(user);
+    await this.sendVerification(user, verificationToken);
 
-    this.setAuthCookie(res, encrypt.generateToken({ id: user.id }));
+    this.setAuthCookie(res, this.tokenFor(user));
     return user;
   }
 
@@ -113,9 +216,10 @@ export class AuthService {
         HttpStatus.SERVICE_UNAVAILABLE,
       );
     }
-    me.verification_token = uuidv4();
+    const verificationToken = uuidv4();
+    me.verification_token = encrypt.hashToken(verificationToken);
     await this.userRepository.save(me);
-    await this.sendVerification(me);
+    await this.sendVerification(me, verificationToken);
     return { message: 'Verification email sent' };
   }
 
@@ -130,10 +234,13 @@ export class AuthService {
     return { message: 'Email verified successfully' };
   }
 
+  // Signs out every other session (token_version bump) and re-issues the
+  // cookie for this one, so the caller stays logged in.
   async changePassword(
     authToken: string,
     currentPassword: string,
     newPassword: string,
+    res: Response,
   ) {
     const user = await this.userService.getMe(authToken, []);
 
@@ -145,7 +252,9 @@ export class AuthService {
     }
 
     user.password = await encrypt.encryptpass(newPassword);
+    user.token_version = (user.token_version ?? 0) + 1;
     await this.userRepository.save(user);
+    this.setAuthCookie(res, this.tokenFor(user));
     return { message: 'Password changed successfully' };
   }
 
@@ -155,7 +264,10 @@ export class AuthService {
     };
     const user = await this.userRepository.findByEmail(body.email);
     // Google-only accounts get the same generic answer (no account enumeration).
-    if (!user || !user.password || user.is_banned) return generic;
+    // Team-created shelters have no password yet either, but may set one here
+    // when their invite link expired.
+    const canReset = user?.password || user?.account_type === 'shelter';
+    if (!user || !canReset || user.is_banned) return generic;
 
     const token = {
       token: uuidv4(),
@@ -200,6 +312,8 @@ export class AuthService {
     user.password = await encrypt.encryptpass(body.password);
     // Resetting via email proves ownership of the address.
     user.is_verified = true;
+    // Whoever knew the old password is signed out everywhere.
+    user.token_version = (user.token_version ?? 0) + 1;
     await this.userRepository.save(user);
     await this.authRepository.deleteForUser(user.id);
     return { message: 'Password reset successfully' };
@@ -246,8 +360,13 @@ export class AuthService {
       await this.userRepository.save(user);
     }
 
-    this.setAuthCookie(res, encrypt.generateToken({ id: user.id }));
-    // The cookie carries the session; nothing sensitive goes in the URL.
-    res.redirect(`${frontendUrl()}/google-callback`);
+    // The cookie carries the session (or the pending 2FA step); nothing
+    // sensitive goes in the URL.
+    const started = this.startSession(user, res);
+    res.redirect(
+      'mfa_required' in started
+        ? `${frontendUrl()}/login?mfa=1`
+        : `${frontendUrl()}/google-callback`,
+    );
   }
 }

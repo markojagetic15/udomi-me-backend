@@ -29,7 +29,7 @@ class ClientErrorDto {
 }
 
 // Frontend crash reports (what the user saw as "Ups, nešto je puklo"), written
-// to the container log: `docker compose logs udomi-backend | grep client-error`.
+// to the container log: `docker compose logs backend | grep client-error`.
 // No cookies/identity are recorded.
 @Controller('/client-errors')
 export class ClientErrorController {

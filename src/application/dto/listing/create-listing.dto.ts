@@ -14,6 +14,8 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUrl,
+  IsUUID,
   Length,
   Matches,
   Max,
@@ -144,4 +146,16 @@ export class CreateListingDto {
   @EmptyToUndefined()
   @IsEmail()
   email?: string;
+
+  // Admin only: post as this verified shelter (the shelter owns the listing).
+  @IsOptional()
+  @IsUUID()
+  on_behalf_of?: string;
+
+  // Admin only: the post this listing was imported from.
+  @IsOptional()
+  @EmptyToUndefined()
+  @IsUrl({ require_protocol: true, protocols: ['http', 'https'] })
+  @Length(0, 500)
+  source_url?: string;
 }

@@ -27,6 +27,11 @@ export class UpdateUserDto {
   @IsBoolean()
   email_notifications?: boolean;
 
+  // Same format as a listing's phone_number; null clears it.
+  @IsOptional()
+  @Matches(/^[0-9 ()+\-/]{6,30}$/)
+  phone?: string | null;
+
   // Must be one of our own uploads (POST /upload), or null to remove.
   @IsOptional()
   @Matches(/^\/api\/uploads\/[0-9a-f-]{36}\.webp$/)

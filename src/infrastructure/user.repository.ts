@@ -4,6 +4,7 @@ import { AppDataSource } from '@config/data-source';
 import { Injectable } from '@nestjs/common';
 import { ILike, In, Raw } from 'typeorm';
 import { dbCall, likeEscape } from '@shared/db-call';
+import { encrypt } from '@shared/encrypt';
 
 // Exact, case-insensitive email match (not ILIKE — '_' and '%' are wildcards there).
 const emailEquals = (email: string) =>
@@ -36,7 +37,9 @@ export class UserRepository {
   async findByVerificationToken(token: string): Promise<User | null> {
     if (!token) return null;
     return dbCall('finding user', () =>
-      this.userRepository.findOne({ where: { verification_token: token } }),
+      this.userRepository.findOne({
+        where: { verification_token: encrypt.hashToken(token) },
+      }),
     );
   }
 

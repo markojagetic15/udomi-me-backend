@@ -27,6 +27,13 @@ async function bootstrap() {
     maxAge: '365d',
     immutable: true,
   });
+  // API answers are per-user: never let the browser reuse one (Chrome serves
+  // cached XHRs on Back, which showed a logged-out user as logged in).
+  app.use('/api', (req, res, next) => {
+    if (!req.path.startsWith('/uploads/'))
+      res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
   app.use(cookieParser());
   // whitelist: strip any body field without a validator, so clients can't set
   // things like `user`, `is_hidden` or `role` through an update payload.

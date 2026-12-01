@@ -30,8 +30,26 @@ export class User {
   @Column({ nullable: true, default: false })
   is_verified: boolean;
 
+  // sha256 of the emailed token (encrypt.hashToken), never the token itself.
   @Column({ nullable: true, type: 'text' })
   verification_token: string;
+
+  // Goes into every auth JWT; incremented on password change/reset so all
+  // previously issued sessions stop working.
+  @Column({ type: 'int', default: 0 })
+  token_version: number;
+
+  // Two-factor login with an authenticator app (shared/totp.ts). /me/2fa/setup
+  // stores the secret; it only counts once totp_enabled. Required for admins.
+  @Column({ nullable: true, type: 'text' })
+  totp_secret: string | null;
+
+  @Column({ default: false })
+  totp_enabled: boolean;
+
+  // Last accepted time step, so an observed code can't be replayed.
+  @Column({ nullable: true, type: 'int' })
+  totp_last_step: number | null;
 
   // 'admin' is granted at runtime from ADMIN_EMAILS (see UserService.getMe) or
   // set directly in the DB.
@@ -60,6 +78,10 @@ export class User {
   @Column({ nullable: true, type: 'text' })
   shelter_name: string | null;
 
+  // Private; prefills the contact phone on new listings.
+  @Column({ nullable: true, type: 'text' })
+  phone: string | null;
+
   @Column({ nullable: true, type: 'text' })
   shelter_description: string | null;
 
@@ -71,6 +93,14 @@ export class User {
 
   @Column({ nullable: true, type: 'text' })
   shelter_phone: string | null;
+
+  // Shown on the verified shelter's public profile. Changing the IBAN alerts
+  // the admins (a hijacked account redirecting donations is the risk).
+  @Column({ nullable: true, type: 'text' })
+  shelter_iban: string | null;
+
+  @Column({ nullable: true, type: 'text' })
+  shelter_donation_url: string | null;
 
   @CreateDateColumn({ type: 'timestamptz' })
   created_at: Date;
@@ -93,8 +123,16 @@ export class User {
   // this), including users nested in listings. Services still read the real
   // fields in memory.
   toJSON() {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { password, verification_token, ...rest } = this;
+    /* eslint-disable @typescript-eslint/no-unused-vars */
+    const {
+      password,
+      verification_token,
+      token_version,
+      totp_secret,
+      totp_last_step,
+      ...rest
+    } = this;
+    /* eslint-enable @typescript-eslint/no-unused-vars */
     return rest;
   }
 }

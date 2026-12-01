@@ -20,6 +20,12 @@ import { Throttle } from '@nestjs/throttler';
 import { IsNotEmpty, IsString, Length, Matches } from 'class-validator';
 import { PASSWORD_RULE } from '@application/dto/auth/register.dto';
 
+class TwoFactorCodeDto {
+  @IsString()
+  @Matches(/^\s*\d{3}\s?\d{3}\s*$/, { message: 'INVALID_2FA_CODE' })
+  code: string;
+}
+
 class ChangePasswordDto {
   @IsNotEmpty()
   @IsString()
@@ -45,6 +51,42 @@ export class AuthController {
     return this.authService.login(body, res);
   }
 
+  // Second login step when 2FA is on (`mfa` cookie from /login or Google).
+  @Post('/login/2fa')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async login2fa(
+    @Body() body: TwoFactorCodeDto,
+    @Cookies('mfa') mfaToken: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.verifyLogin2fa(mfaToken, body.code, res);
+  }
+
+  @Post('/me/2fa/setup')
+  @Throttle({ default: { limit: 10, ttl: 60 * 60_000 } })
+  async setup2fa(@Cookies('token') token: string) {
+    return this.authService.setup2fa(token);
+  }
+
+  @Post('/me/2fa/enable')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async enable2fa(
+    @Body() body: TwoFactorCodeDto,
+    @Cookies('token') token: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.enable2fa(token, body.code, res);
+  }
+
+  @Post('/me/2fa/disable')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async disable2fa(
+    @Body() body: TwoFactorCodeDto,
+    @Cookies('token') token: string,
+  ) {
+    return this.authService.disable2fa(token, body.code);
+  }
+
   @Post('/signup')
   @Throttle({ default: { limit: 5, ttl: 60 * 60_000 } })
   async signup(
@@ -64,11 +106,13 @@ export class AuthController {
   async changePassword(
     @Body() body: ChangePasswordDto,
     @Cookies('token') token: string,
+    @Res({ passthrough: true }) res: Response,
   ) {
     return this.authService.changePassword(
       token,
       body.currentPassword,
       body.newPassword,
+      res,
     );
   }
 

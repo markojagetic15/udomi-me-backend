@@ -18,7 +18,14 @@ export type NotificationType =
   | 'listing_removed'
   | 'shelter_verified'
   | 'shelter_rejected'
-  | 'shelter_application';
+  | 'shelter_application'
+  | 'listing_pending'
+  | 'listing_approved'
+  | 'listing_rejected'
+  | 'adoption_followup'
+  | 'adoption_story_prompt'
+  | 'adopter_update'
+  | 'shelter_donation_changed';
 
 @Entity({ name: 'notifications' })
 @Index(['user', 'created_at'])

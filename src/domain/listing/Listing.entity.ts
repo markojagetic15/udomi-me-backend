@@ -2,15 +2,23 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  JoinColumn,
   ManyToOne,
   PrimaryColumn,
   UpdateDateColumn,
 } from 'typeorm';
 import { User } from '../user/User.entity';
 import { Category } from '@domain/listing/Category.enum';
+import type { ReviewReason, ReviewStatus } from './moderation';
 
-export const LISTING_TYPES = ['adoption', 'lost', 'found'] as const;
+export const LISTING_TYPES = ['adoption', 'lost', 'found', 'foster'] as const;
 export type ListingType = (typeof LISTING_TYPES)[number];
+
+// 'foster' = a shelter looking for a temporary home (privremeni smještaj).
+// Same animal profile as adoption (birth date, temperament, questionnaire);
+// verified shelters and admins only, no fee, is_adopted = "placed".
+export const isPetProfile = (t: ListingType | null | undefined) =>
+  !t || t === 'adoption' || t === 'foster';
 
 @Entity({ name: 'listings' })
 export class Listing {
@@ -129,4 +137,43 @@ export class Listing {
   // Set by an admin (moderation) — distinct from is_active, which the owner controls.
   @Column({ default: false })
   is_hidden: boolean;
+
+  // Pre-moderation (see moderation.ts). Only 'approved' listings are public;
+  // rows from before this column default to approved.
+  @Column({ type: 'varchar', default: 'approved' })
+  review_status: ReviewStatus;
+
+  @Column({ nullable: true, type: 'varchar' })
+  review_reason: ReviewReason | null;
+
+  // Admin's note to the owner when rejecting.
+  @Column({ nullable: true, type: 'text' })
+  rejection_reason: string | null;
+
+  // Where an admin imported it from (shelter's Facebook post, website page)
+  // when posting on a shelter's behalf.
+  @Column({ nullable: true, type: 'text' })
+  source_url: string | null;
+
+  // Adoption follow-up: the owner may name who adopted (someone who messaged
+  // about the pet); ~2 weeks later that person is asked for an update, shown
+  // on the listing and the stories page. Never serialized publicly.
+  @Column({ nullable: true, type: 'varchar' })
+  adopter_id: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'adopter_id' })
+  adopter: User | null;
+
+  @Column({ nullable: true, type: 'timestamptz' })
+  followup_sent_at: Date | null;
+
+  @Column({ nullable: true, type: 'text' })
+  adopter_update: string | null;
+
+  @Column({ nullable: true, type: 'text' })
+  adopter_update_image: string | null;
+
+  @Column({ nullable: true, type: 'timestamptz' })
+  adopter_update_at: Date | null;
 }

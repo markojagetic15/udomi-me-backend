@@ -1,14 +1,18 @@
 import { AppDataSource } from '@config/data-source';
 import { Injectable } from '@nestjs/common';
-import { Brackets } from 'typeorm';
+import { Brackets, In } from 'typeorm';
 import { Conversation } from '@domain/messaging/Conversation.entity';
 import { Message } from '@domain/messaging/Message.entity';
+import { MessageReaction } from '@domain/messaging/MessageReaction.entity';
+import { UserBlock } from '@domain/messaging/UserBlock.entity';
 import { dbCall } from '@shared/db-call';
 
 @Injectable()
 export class MessagingRepository {
   private readonly conversations = AppDataSource.getRepository(Conversation);
   private readonly messages = AppDataSource.getRepository(Message);
+  private readonly reactions = AppDataSource.getRepository(MessageReaction);
+  private readonly blocks = AppDataSource.getRepository(UserBlock);
 
   findConversation(id: string): Promise<Conversation | null> {
     return dbCall('finding conversation', () =>
@@ -40,6 +44,17 @@ export class MessagingRepository {
           participant: { id: participantId },
         },
         relations: ['owner', 'participant', 'listing'],
+      }),
+    );
+  }
+
+  // Everyone who messaged the owner about a listing (adopter candidates).
+  findListingParticipants(listingId: string) {
+    return dbCall('finding conversations', () =>
+      this.conversations.find({
+        where: { listing: { id: listingId } },
+        relations: ['participant'],
+        order: { last_message_at: 'DESC' },
       }),
     );
   }
@@ -117,6 +132,67 @@ export class MessagingRepository {
 
   saveConversation(c: Conversation): Promise<Conversation> {
     return dbCall('saving conversation', () => this.conversations.save(c));
+  }
+
+  findMessageIn(conversationId: string, messageId: string) {
+    return dbCall('finding message', () =>
+      this.messages.findOne({
+        where: { id: messageId, conversation: { id: conversationId } },
+      }),
+    );
+  }
+
+  findReactions(messageIds: string[]): Promise<MessageReaction[]> {
+    if (!messageIds.length) return Promise.resolve([]);
+    return dbCall('finding reactions', () =>
+      this.reactions.find({
+        where: { message: { id: In(messageIds) } },
+        relations: ['message', 'user'],
+        order: { created_at: 'ASC' },
+      }),
+    );
+  }
+
+  findReaction(messageId: string, userId: string) {
+    return dbCall('finding reaction', () =>
+      this.reactions.findOne({
+        where: { message: { id: messageId }, user: { id: userId } },
+      }),
+    );
+  }
+
+  saveReaction(r: MessageReaction): Promise<MessageReaction> {
+    return dbCall('saving reaction', () => this.reactions.save(r));
+  }
+
+  deleteReaction(r: MessageReaction) {
+    return dbCall('deleting reaction', () => this.reactions.remove(r));
+  }
+
+  // Blocks between two users, in either direction.
+  findBlocksBetween(a: string, b: string): Promise<UserBlock[]> {
+    return dbCall('finding blocks', () =>
+      this.blocks.find({
+        where: [
+          { blocker: { id: a }, blocked: { id: b } },
+          { blocker: { id: b }, blocked: { id: a } },
+        ],
+        relations: ['blocker'],
+      }),
+    );
+  }
+
+  saveBlock(b: UserBlock): Promise<UserBlock> {
+    return dbCall('saving block', () => this.blocks.save(b));
+  }
+
+  deleteBlocks(blockerId: string, blockedId: string) {
+    return dbCall('deleting block', () =>
+      this.blocks.delete({
+        blocker: { id: blockerId },
+        blocked: { id: blockedId },
+      }),
+    );
   }
 
   saveMessage(m: Message): Promise<Message> {

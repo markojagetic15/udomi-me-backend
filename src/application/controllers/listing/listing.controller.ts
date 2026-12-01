@@ -15,6 +15,7 @@ import { UpdateListingDto } from '@application/dto/listing/update-listing.dto';
 import { CreateListingDto } from '@application/dto/listing/create-listing.dto';
 import {
   AdoptListingDto,
+  AdopterUpdateDto,
   ReportListingDto,
 } from '@application/dto/listing/listing-actions.dto';
 import { Pagination, PaginationParams } from '@shared/pagination.helper';
@@ -76,7 +77,32 @@ export class ListingController {
     @Body() body: AdoptListingDto,
     @Cookies('token') token: string,
   ) {
-    return this.listingService.markAsAdopted(id, token, body.adoption_story);
+    return this.listingService.markAsAdopted(
+      id,
+      token,
+      body.adoption_story,
+      body.adopter_id,
+    );
+  }
+
+  @Get('/:id/adopters')
+  adopterCandidates(@Param('id') id: string, @Cookies('token') token: string) {
+    return this.listingService.adopterCandidates(id, token);
+  }
+
+  @Put('/:id/adopter-update')
+  @Throttle({ default: { limit: 10, ttl: 60 * 60_000 } })
+  adopterUpdate(
+    @Param('id') id: string,
+    @Body() body: AdopterUpdateDto,
+    @Cookies('token') token: string,
+  ) {
+    return this.listingService.submitAdopterUpdate(
+      id,
+      token,
+      body.text,
+      body.image_url,
+    );
   }
 
   @Put('/:id/story')

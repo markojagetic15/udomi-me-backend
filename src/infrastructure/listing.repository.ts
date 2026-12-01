@@ -60,13 +60,14 @@ export class ListingRepository {
     );
   }
 
-  // Everything publicly browsable: not hidden by an admin, not closed by the
-  // owner, not adopted/reunited, owner not banned.
+  // Everything publicly browsable: approved, not hidden by an admin, not
+  // closed by the owner, not adopted/reunited, owner not banned.
   private visible(): SelectQueryBuilder<Listing> {
     return this.listingRepository
       .createQueryBuilder('l')
       .leftJoinAndSelect('l.user', 'u')
       .where('l.is_hidden = false')
+      .andWhere(`l.review_status = 'approved'`)
       .andWhere('COALESCE(l.is_active, true) = true')
       .andWhere('COALESCE(l.is_adopted, false) = false')
       .andWhere('u.is_banned = false');
@@ -161,20 +162,22 @@ export class ListingRepository {
         },
       );
     }
-    if (['adoption', 'lost', 'found'].includes(type))
+    if (['adoption', 'lost', 'found', 'foster'].includes(type))
       qb.andWhere('l.listing_type = :type', { type });
-    const live =
-      'l.is_hidden = false AND COALESCE(l.is_adopted, false) = false';
+    const live = `l.is_hidden = false AND l.review_status = 'approved' AND COALESCE(l.is_adopted, false) = false`;
     if (status === 'active')
       qb.andWhere(`${live} AND COALESCE(l.is_active, true) = true`);
     if (status === 'paused') qb.andWhere(`${live} AND l.is_active = false`);
     if (status === 'adopted') qb.andWhere('l.is_adopted = true');
     if (status === 'hidden') qb.andWhere('l.is_hidden = true');
+    if (status === 'pending') qb.andWhere(`l.review_status = 'pending'`);
+    if (status === 'rejected') qb.andWhere(`l.review_status = 'rejected'`);
     if (status === 'reported') qb.andWhere(`${OPEN} > 0`);
 
     const total = await dbCall('counting listings', () => qb.getCount());
     qb.addSelect(OPEN, 'open_reports')
-      .orderBy('l.created_at', 'DESC')
+      // The approval queue is worked oldest-first.
+      .orderBy('l.created_at', status === 'pending' ? 'ASC' : 'DESC')
       .offset(skip)
       .limit(take);
     const { entities, raw } = await dbCall('searching listings', () =>
@@ -197,13 +200,29 @@ export class ListingRepository {
         .createQueryBuilder('l')
         .leftJoinAndSelect('l.user', 'u')
         .where('l.is_adopted = true')
+        .andWhere(`l.listing_type <> 'foster'`)
         .andWhere('l.is_hidden = false')
+        .andWhere(`l.review_status = 'approved'`)
         .andWhere('u.is_banned = false')
         .orderBy('l.adopted_at', 'DESC', 'NULLS LAST')
         .addOrderBy('l.updated_at', 'DESC')
         .offset(skip)
         .limit(take)
         .getManyAndCount(),
+    );
+  }
+
+  // Adoptions between `from` and `to` that haven't had their follow-up yet.
+  findFollowupsDue(from: Date, to: Date): Promise<Listing[]> {
+    return dbCall('finding follow-ups', () =>
+      this.listingRepository
+        .createQueryBuilder('l')
+        .leftJoinAndSelect('l.user', 'u')
+        .where('l.is_adopted = true')
+        .andWhere(`l.listing_type = 'adoption'`)
+        .andWhere('l.followup_sent_at IS NULL')
+        .andWhere('l.adopted_at BETWEEN :from AND :to', { from, to })
+        .getMany(),
     );
   }
 
@@ -221,6 +240,32 @@ export class ListingRepository {
         .offset(skip)
         .limit(take)
         .getManyAndCount(),
+    );
+  }
+
+  // Posting limits (moderation.ts): the owner's adoption posts that are live
+  // or waiting for review. Paused, adopted and rejected ones don't count.
+  countOpenAdoptions(ownerId: string): Promise<number> {
+    return dbCall('counting listings', () =>
+      this.listingRepository
+        .createQueryBuilder('l')
+        .where('l."userId" = :ownerId', { ownerId })
+        .andWhere(`l.listing_type = 'adoption'`)
+        .andWhere(`l.review_status <> 'rejected'`)
+        .andWhere('COALESCE(l.is_adopted, false) = false')
+        .andWhere('COALESCE(l.is_active, true) = true')
+        .getCount(),
+    );
+  }
+
+  countAdoptionsCreatedSince(ownerId: string, since: Date): Promise<number> {
+    return dbCall('counting listings', () =>
+      this.listingRepository
+        .createQueryBuilder('l')
+        .where('l."userId" = :ownerId', { ownerId })
+        .andWhere(`l.listing_type = 'adoption'`)
+        .andWhere('l.created_at > :since', { since })
+        .getCount(),
     );
   }
 
